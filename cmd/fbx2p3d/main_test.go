@@ -25,9 +25,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// runMain runs main() in a child process with args and returns its
-// combined output. The error is an *exec.ExitError on a non-zero exit.
-
 func TestParseLODFlagRejectsEmptyPath(t *testing.T) {
 	_, err := parseLODFlag("1.0=")
 	assert.Error(t, err)

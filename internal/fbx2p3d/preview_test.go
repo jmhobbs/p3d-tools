@@ -74,6 +74,3 @@ func TestTriangulateForWebGLBoxTrianglesFaceOutward(t *testing.T) {
 		assert.Greaterf(t, dot, float32(0), "triangle %d faces inward", i/3)
 	}
 }
-
-// The less detailed LOD comes first, so the highest-detail LOD is not
-// simply index 0.

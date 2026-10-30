@@ -33,5 +33,3 @@ func TestBuildModelMapsFacesToSectionsByByteOffset(t *testing.T) {
 	assert.Equal(t, []string{"a_co.paa", "a_co.paa", "b_co.paa"}, []string{faces[0].Texture, faces[1].Texture, faces[2].Texture})
 	assert.Equal(t, []string{"a.rvmat", "a.rvmat", "b.rvmat"}, []string{faces[0].Material, faces[1].Material, faces[2].Material})
 }
-
-// Sections 0-3 (bytes 0-88) hold the 11 untextured proxy triangles.

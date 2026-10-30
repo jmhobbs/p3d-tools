@@ -10,9 +10,6 @@ import (
 	"github.com/jmhobbs/odol/p3d/model"
 )
 
-// fileSource returns a LODSource that reads the sample at path when loaded,
-// the same way cmd/fbx2p3d reads --lod files.
-
 func defaultOptions() mlodbuild.Options {
 	return mlodbuild.Options{
 		Texture:  "ca\\camoground.paa",

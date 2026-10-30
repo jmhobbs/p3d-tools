@@ -15,6 +15,27 @@ import (
 
 var errShortData = errors.New("unexpected end of odol data")
 
+// errAnimationsNotDecoded reports a metadata prefix whose animation section
+// no known record layout decodes.
+var errAnimationsNotDecoded = errors.New("animation section could not be decoded")
+
+// errInvalidAnimationSection rejects one animation section candidate. The
+// scanner tries many and discards this error, so it carries no detail.
+var errInvalidAnimationSection = errors.New("invalid animation section")
+
+// animationLayout says what an AnimationClass record holds between maxPhase
+// and sourceAddress.
+type animationLayout int
+
+const (
+	// animationLayoutDayZ has sourceAddress right after maxPhase. Every DayZ
+	// sample uses it, raw versions 53 to 56.
+	animationLayoutDayZ animationLayout = iota
+	// animationLayoutArma3 has two more 4-byte fields before sourceAddress,
+	// per the "IF ARMA3" layout in docs/ODOLV4x.txt. No sample covers it.
+	animationLayoutArma3
+)
+
 type parser struct {
 	data               []byte
 	off                int
@@ -161,7 +182,10 @@ func ParseStrict(data []byte, name string) (*model.Model, error) {
 	return parse(data, name, false)
 }
 
-func parse(data []byte, name string, allowPartialLOD bool) (*model.Model, error) {
+// parse decodes data. With allowPartial, a LOD that fails to parse falls back
+// to a string scan and an undecodable animation section is dropped. Without
+// it, both are errors.
+func parse(data []byte, name string, allowPartial bool) (*model.Model, error) {
 	p := &parser{data: data}
 
 	if got, err := p.readBytes(4); err != nil || string(got) != "ODOL" {
@@ -209,7 +233,7 @@ func parse(data []byte, name string, allowPartialLOD bool) (*model.Model, error)
 
 		raw, err := parseLod(data[starts[i]:ends[i]], version, p.useLZO, p.useCompressionFlag)
 		if err != nil {
-			if !allowPartialLOD {
+			if !allowPartial {
 				return nil, fmt.Errorf("parse lod %d (resolution %g): %w", i, resolutions[i], err)
 			}
 			raw = scanFallbackLOD(data[starts[i]:ends[i]])
@@ -219,7 +243,7 @@ func parse(data []byte, name string, allowPartialLOD bool) (*model.Model, error)
 	}
 
 	info, animations, err := parseMetadata(data[p.off:tableOffset], version, int(lodCount), lods)
-	if err != nil {
+	if err != nil && !allowPartial {
 		return nil, fmt.Errorf("parse metadata: %w", err)
 	}
 
@@ -283,8 +307,16 @@ func parseMetadata(prefix []byte, version uint32, lodCount int, lods []rawLod) (
 	}
 
 	var anims *rawAnimations
+	sawSectionStart := false
 	if end > 0 {
-		anims, _ = scanAnimations(prefix[end:], version, lodCount)
+		anims, sawSectionStart = scanAnimations(prefix[end:], version, lodCount, len(info.skeleton.bones))
+	}
+	// The animation section is the last thing before the LOD table, so a
+	// model without one ends the prefix with a zero "anims exist" byte. A
+	// section can end in a zero byte too, so the start of a first record
+	// that no layout decodes is also a failure.
+	if anims == nil && (sawSectionStart || (len(prefix) > 0 && prefix[len(prefix)-1] != 0)) {
+		return info, nil, errAnimationsNotDecoded
 	}
 	return info, anims, nil
 }
@@ -391,88 +423,147 @@ func parseSkeletonMetadata(prefix []byte) (rawModelInfo, int, error) {
 	return rawModelInfo{}, 0, fmt.Errorf("skeleton metadata not found")
 }
 
-func scanAnimations(data []byte, version uint32, lodCount int) (*rawAnimations, int) {
+// scanAnimations finds the animation section in data, the metadata that
+// follows the skeleton. The section is the last thing before the LOD table,
+// so a candidate must end exactly at len(data) as well as pass every range
+// check. Together these reject a decode with the wrong record layout.
+// sawSectionStart reports whether any offset looked like the start of a
+// section, decoded or not.
+func scanAnimations(data []byte, version uint32, lodCount, boneCount int) (anims *rawAnimations, sawSectionStart bool) {
 	for off := 0; off < len(data)-5; off++ {
 		if data[off] == 0 {
 			continue
 		}
-		scratch := &parser{data: data, off: off + 1, version: version}
-		classCount, err := scratch.readU32()
-		if err != nil || classCount == 0 || classCount > 256 {
-			continue
-		}
-		anims := &rawAnimations{}
-		valid := true
-		for i := uint32(0); i < classCount; i++ {
-			anim, err := scratch.readAnimationClass()
-			if err != nil || anim.className == "" || anim.source == "" {
-				valid = false
-				break
-			}
-			anims.classes = append(anims.classes, anim)
-		}
-		if !valid {
-			continue
-		}
-		resolutionCount, err := scratch.readI32()
-		if err != nil || resolutionCount < 0 || resolutionCount > int32(lodCount) {
-			continue
-		}
-		for i := int32(0); i < resolutionCount && valid; i++ {
-			boneCount, err := scratch.readU32()
-			if err != nil || boneCount > 1024 {
-				valid = false
-				break
-			}
-			for j := uint32(0); j < boneCount; j++ {
-				animClassCount, err := scratch.readU32()
-				if err != nil || animClassCount > classCount {
-					valid = false
-					break
-				}
-				for k := uint32(0); k < animClassCount; k++ {
-					if _, err := scratch.readU32(); err != nil {
-						valid = false
-						break
-					}
-				}
+		for _, layout := range []animationLayout{animationLayoutDayZ, animationLayoutArma3} {
+			scratch := &parser{data: data, off: off + 1, version: version}
+			section, err := scratch.readAnimationSection(layout, lodCount, boneCount)
+			if err == nil && scratch.off == len(data) {
+				return section, true
 			}
 		}
-		if !valid {
-			continue
-		}
-		for i := int32(0); i < resolutionCount && valid; i++ {
-			entry := rawAnimsToBones{}
-			for _, anim := range anims.classes {
-				boneIndex, err := scratch.readI32()
-				if err != nil {
-					valid = false
-					break
-				}
-				animBone := rawAnimBone{boneIndex: boneIndex}
-				if boneIndex != -1 && anim.transformType != 8 && anim.transformType != 9 {
-					pos, err := scratch.readVec3()
-					if err != nil {
-						valid = false
-						break
-					}
-					dir, err := scratch.readVec3()
-					if err != nil {
-						valid = false
-						break
-					}
-					animBone.axisPos = &pos
-					animBone.axisDir = &dir
-				}
-				entry.bones = append(entry.bones, animBone)
-			}
-			anims.animsToBones = append(anims.animsToBones, entry)
-		}
-		if valid {
-			return anims, off + scratch.off
+		if looksLikeAnimationSectionStart(data, off+1) {
+			sawSectionStart = true
 		}
 	}
-	return nil, 0
+	return nil, sawSectionStart
+}
+
+// looksLikeAnimationSectionStart reports whether data at off holds an
+// animation count and the start of a first record: its transform type, class
+// name and source. These come before any field that differs between record
+// layouts.
+func looksLikeAnimationSectionStart(data []byte, off int) bool {
+	p := &parser{data: data, off: off}
+	classCount, err := p.readU32()
+	if err != nil || classCount == 0 || classCount > 256 {
+		return false
+	}
+	transformType, err := p.readU32()
+	if err != nil || transformType > 9 {
+		return false
+	}
+	className, err := p.readString()
+	if err != nil || !isConfigIdentifier(className) {
+		return false
+	}
+	source, err := p.readString()
+	return err == nil && isConfigIdentifier(source)
+}
+
+// readAnimationSection reads the animation count, the AnimationClass records
+// and the Bones2Anims and Anims2Bones tables. It rejects any value out of
+// range for the skeleton and the LOD count.
+func (p *parser) readAnimationSection(layout animationLayout, lodCount, boneCount int) (*rawAnimations, error) {
+	classCount, err := p.readU32()
+	if err != nil {
+		return nil, err
+	}
+	if classCount > 256 {
+		return nil, errInvalidAnimationSection
+	}
+	anims := &rawAnimations{}
+	for i := uint32(0); i < classCount; i++ {
+		anim, err := p.readAnimationClass(layout)
+		if err != nil {
+			return nil, err
+		}
+		if anim.transformType > 9 || anim.sourceAddress > 2 || !isConfigIdentifier(anim.className) || anim.source == "" {
+			return nil, errInvalidAnimationSection
+		}
+		anims.classes = append(anims.classes, anim)
+	}
+
+	resolutionCount, err := p.readI32()
+	if err != nil {
+		return nil, err
+	}
+	// An empty section stores -1 resolutions and no tables.
+	if classCount == 0 {
+		if resolutionCount != -1 {
+			return nil, errInvalidAnimationSection
+		}
+		return anims, nil
+	}
+	if int(resolutionCount) != lodCount {
+		return nil, errInvalidAnimationSection
+	}
+
+	for i := int32(0); i < resolutionCount; i++ {
+		resolutionBoneCount, err := p.readU32()
+		if err != nil {
+			return nil, err
+		}
+		if int(resolutionBoneCount) != boneCount {
+			return nil, errInvalidAnimationSection
+		}
+		for j := uint32(0); j < resolutionBoneCount; j++ {
+			animClassCount, err := p.readU32()
+			if err != nil {
+				return nil, err
+			}
+			if animClassCount > classCount {
+				return nil, errInvalidAnimationSection
+			}
+			for k := uint32(0); k < animClassCount; k++ {
+				animIndex, err := p.readU32()
+				if err != nil {
+					return nil, err
+				}
+				if animIndex >= classCount {
+					return nil, errInvalidAnimationSection
+				}
+			}
+		}
+	}
+
+	for i := int32(0); i < resolutionCount; i++ {
+		entry := rawAnimsToBones{}
+		for _, anim := range anims.classes {
+			boneIndex, err := p.readI32()
+			if err != nil {
+				return nil, err
+			}
+			if boneIndex < -1 || int(boneIndex) >= boneCount {
+				return nil, errInvalidAnimationSection
+			}
+			animBone := rawAnimBone{boneIndex: boneIndex}
+			if boneIndex != -1 && anim.transformType != 8 && anim.transformType != 9 {
+				pos, err := p.readVec3()
+				if err != nil {
+					return nil, err
+				}
+				dir, err := p.readVec3()
+				if err != nil {
+					return nil, err
+				}
+				animBone.axisPos = &pos
+				animBone.axisDir = &dir
+			}
+			entry.bones = append(entry.bones, animBone)
+		}
+		anims.animsToBones = append(anims.animsToBones, entry)
+	}
+	return anims, nil
 }
 
 func scanPointMasses(prefix []byte, version uint32, expectedCount int) []float32 {
@@ -570,6 +661,22 @@ func readCandidateString(data []byte, offset int) (string, int, bool) {
 		return "", 0, false
 	}
 	return value, end + 1, true
+}
+
+// isConfigIdentifier reports whether value can be a config class name:
+// letters, digits and underscores only. Skeleton names such as
+// "55galDrum_skeleton" show a name may start with a digit.
+func isConfigIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func looksLikeIdentifier(value string) bool {
@@ -774,6 +881,16 @@ func buildModel(name string, version uint32, info rawModelInfo, animations *rawA
 		result.LODs = append(result.LODs, lod)
 	}
 
+	for _, lod := range result.LODs {
+		if !isMemoryResolution(lod.Resolution) {
+			continue
+		}
+		for i := range result.Config.Models {
+			recoverAnimationAxes(result.Config.Models[i].Animations, lod)
+		}
+		break
+	}
+
 	return result
 }
 
@@ -883,6 +1000,10 @@ func isGeometryResolution(resolution float32) bool {
 	return math.Float32bits(resolution) == math.Float32bits(1e13)
 }
 
+func isMemoryResolution(resolution float32) bool {
+	return math.Float32bits(resolution) == math.Float32bits(1e15)
+}
+
 func buildAnimations(info rawModelInfo, animations rawAnimations) []model.Animation {
 	result := make([]model.Animation, 0, len(animations.classes))
 	for idx, class := range animations.classes {
@@ -932,6 +1053,182 @@ func buildAnimations(info rawModelInfo, animations rawAnimations) []model.Animat
 	}
 
 	return result
+}
+
+// axisTolerance is how far, in metres, a stored axis position or
+// translation vector may be from the Memory LOD points it came from.
+// Binarization copies and subtracts the same float32 values, so the samples
+// match to rounding. hatchback_02 has a parallel selection 0.7 mm from each
+// rear wheel axis, so a looser tolerance makes false ties.
+const axisTolerance = 1e-5
+
+// axisParallelThreshold is the smallest |cos| between an axis selection's
+// line and the stored axis direction that counts as parallel.
+const axisParallelThreshold = 0.999
+
+// recoverAnimationAxes names the Memory LOD selection each animation's axis
+// came from. ODOL keeps only the resolved axis position and direction. For
+// rotation the position is the selection's first point, and for rotationX
+// the midpoint of its two points, so both lie on the segment between them.
+// translation stores a zero position and the full vector from the first
+// point to the second. When several selections fit, as when two hold the
+// same points, the animated selection's name breaks the tie, and failing
+// that Axis stays empty and AxisCandidates names them.
+func recoverAnimationAxes(animations []model.Animation, memory model.LOD) {
+	for i := range animations {
+		anim := &animations[i]
+		if anim.Axis == "" && anim.AxisPosition != nil && anim.AxisDirection != nil {
+			anim.Axis, anim.AxisCandidates = matchAxisSelection(*anim, memory)
+		}
+	}
+}
+
+// matchAxisSelection returns the one two-point Memory selection whose
+// segment holds the animation's axis position and runs parallel to its axis
+// direction. When none or several do, it returns "" and the selections that
+// fit, if any. rotationX/Y/Z and translationX/Y/Z store the fixed world axis
+// as the direction, so for them a single selection through the position is
+// enough, and the direction only breaks ties.
+func matchAxisSelection(anim model.Animation, memory model.LOD) (string, []string) {
+	var throughPosition, matches []string
+	for _, sel := range memory.Selections {
+		a, b, ok := axisSelectionPoints(sel, memory.Vertices)
+		if !ok {
+			continue
+		}
+		if anim.Type == "translation" {
+			if vectorLength(subtractVectors(subtractVectors(b, a), *anim.AxisDirection)) <= axisTolerance ||
+				vectorLength(subtractVectors(subtractVectors(a, b), *anim.AxisDirection)) <= axisTolerance {
+				matches = append(matches, sel.Name)
+			}
+			continue
+		}
+		if distanceToSegment(*anim.AxisPosition, a, b) > axisTolerance {
+			continue
+		}
+		throughPosition = append(throughPosition, sel.Name)
+		if isParallel(subtractVectors(b, a), *anim.AxisDirection) {
+			matches = append(matches, sel.Name)
+		}
+	}
+
+	fixedAxis := hasFixedAxisDirection(anim.Type)
+	switch {
+	case fixedAxis && len(throughPosition) == 1:
+		return throughPosition[0], nil
+	case len(matches) == 1:
+		return matches[0], nil
+	case len(matches) > 1:
+		if name, ok := pickAxisByName(anim.Selection, matches); ok {
+			return name, nil
+		}
+		return "", matches
+	case fixedAxis:
+		return "", throughPosition
+	default:
+		return "", nil
+	}
+}
+
+// pickAxisByName breaks a tie between selections that all lie on the stored
+// axis line, or all match the stored translation vector, so any of them
+// animates the same way. It picks the one candidate whose name contains the
+// animated selection's name, ignoring case, such as "wheel_1_1_axis" for
+// "wheel_1_1". A candidate named exactly like the animated selection holds
+// that part's own points, so it is skipped: "axis_drivewheel" wins over
+// "drivewheel" for "drivewheel".
+func pickAxisByName(selection string, candidates []string) (string, bool) {
+	if selection == "" {
+		return "", false
+	}
+	selection = strings.ToLower(selection)
+	picked := ""
+	for _, candidate := range candidates {
+		name := strings.ToLower(candidate)
+		if name == selection || !strings.Contains(name, selection) {
+			continue
+		}
+		if picked != "" {
+			return "", false
+		}
+		picked = candidate
+	}
+	return picked, picked != ""
+}
+
+// axisSelectionPoints returns the two distinct points of a selection, in
+// stored order, or false when it has more or fewer. ODOL can store a Memory
+// LOD point more than once, so copies within axisTolerance count as one
+// point.
+func axisSelectionPoints(sel model.Selection, vertices []model.Vector3) (model.Vector3, model.Vector3, bool) {
+	points := make([]model.Vector3, 0, 2)
+	for _, index := range sel.VertexIndices {
+		if int(index) >= len(vertices) {
+			return model.Vector3{}, model.Vector3{}, false
+		}
+		point := vertices[index]
+		isCopy := false
+		for _, seen := range points {
+			if vectorLength(subtractVectors(point, seen)) <= axisTolerance {
+				isCopy = true
+				break
+			}
+		}
+		if isCopy {
+			continue
+		}
+		if len(points) == 2 {
+			return model.Vector3{}, model.Vector3{}, false
+		}
+		points = append(points, point)
+	}
+	if len(points) != 2 {
+		return model.Vector3{}, model.Vector3{}, false
+	}
+	return points[0], points[1], true
+}
+
+func hasFixedAxisDirection(animationType string) bool {
+	switch animationType {
+	case "rotationX", "rotationY", "rotationZ", "translationX", "translationY", "translationZ":
+		return true
+	default:
+		return false
+	}
+}
+
+func subtractVectors(a, b model.Vector3) model.Vector3 {
+	return model.Vector3{X: a.X - b.X, Y: a.Y - b.Y, Z: a.Z - b.Z}
+}
+
+func dotProduct(a, b model.Vector3) float64 {
+	return float64(a.X)*float64(b.X) + float64(a.Y)*float64(b.Y) + float64(a.Z)*float64(b.Z)
+}
+
+func vectorLength(v model.Vector3) float64 {
+	return math.Sqrt(dotProduct(v, v))
+}
+
+// distanceToSegment returns how far point is from the segment from a to b.
+func distanceToSegment(point, a, b model.Vector3) float64 {
+	segment := subtractVectors(b, a)
+	toPoint := subtractVectors(point, a)
+	fraction := float32(0)
+	if squaredLength := dotProduct(segment, segment); squaredLength > 0 {
+		fraction = float32(math.Max(0, math.Min(1, dotProduct(toPoint, segment)/squaredLength)))
+	}
+	closest := model.Vector3{X: a.X + fraction*segment.X, Y: a.Y + fraction*segment.Y, Z: a.Z + fraction*segment.Z}
+	return vectorLength(subtractVectors(point, closest))
+}
+
+// isParallel reports whether a and b lie along the same line, pointing either
+// way. Neither needs to be unit length.
+func isParallel(a, b model.Vector3) bool {
+	lengths := vectorLength(a) * vectorLength(b)
+	if lengths == 0 {
+		return false
+	}
+	return math.Abs(dotProduct(a, b))/lengths > axisParallelThreshold
 }
 
 func parseLod(data []byte, version uint32, useLZO, useCompressionFlag bool) (rawLod, error) {
@@ -1254,7 +1551,7 @@ func parseLod(data []byte, version uint32, useLZO, useCompressionFlag bool) (raw
 	return lod, nil
 }
 
-func (p *parser) readAnimationClass() (rawAnimationClass, error) {
+func (p *parser) readAnimationClass(layout animationLayout) (rawAnimationClass, error) {
 	transformType, err := p.readU32()
 	if err != nil {
 		return rawAnimationClass{}, err
@@ -1281,7 +1578,7 @@ func (p *parser) readAnimationClass() (rawAnimationClass, error) {
 	if _, err := p.readF32(); err != nil {
 		return rawAnimationClass{}, err
 	}
-	if p.version >= 56 {
+	if layout == animationLayoutArma3 {
 		if _, err := p.readF32(); err != nil {
 			return rawAnimationClass{}, err
 		}

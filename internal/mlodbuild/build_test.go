@@ -377,15 +377,6 @@ func max32(a, b float32) float32 {
 	return b
 }
 
-// signedVolume returns the volume enclosed by faces, fan-triangulating each
-// one from its first corner. Its sign gives the winding: positive when the
-// right-handed cross product of each face's corners points out of the solid,
-// negative when it points in.
-
-// TestBoxGeometryWindingMatchesVanillaGeometryLOD pins the box's winding to
-// a real game file rather than to a hand-derived rule. A box wound the other
-// way renders inside out in Buldozer.
-
 // TestBoxGeometryNormalsFollowWinding checks each stored normal agrees with
 // the right-handed cross product of its face's corners, as vanilla graphical
 // LODs and fbximport's output do.

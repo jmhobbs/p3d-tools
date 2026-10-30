@@ -150,6 +150,10 @@ type Animation struct {
 	HideValue     *float32
 	AxisPosition  *Vector3
 	AxisDirection *Vector3
+	// AxisCandidates lists the Memory LOD selections that fit AxisPosition
+	// and AxisDirection equally well when Axis could not be decided. Only
+	// ODOL sets it.
+	AxisCandidates []string
 }
 
 type ModelClass struct {

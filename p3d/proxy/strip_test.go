@@ -239,9 +239,6 @@ func TestStripKeepsNonProxyShapedUntexturedFace(t *testing.T) {
 	assert.Equal(t, lod, got)
 }
 
-// scarh.p3d LOD 0 has 11 untextured proxy triangles: 7 referenced by
-// "proxy:" selections and 4 orphans that no selection references.
-
 func TestStripAllGeometryIsProxyProducesEmptyLOD(t *testing.T) {
 	lod := model.LOD{
 		Vertices: []model.Vector3{{X: 0}, {X: 1}, {X: 2}},

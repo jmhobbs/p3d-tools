@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,4 +47,30 @@ func TestEnsureFullyDecodedNoMarkerReturnsNil(t *testing.T) {
 	}
 
 	assert.NoError(t, ensureFullyDecoded(m))
+}
+
+func TestWarnUnrecoveredAxesNamesEachAnimationWithoutAxis(t *testing.T) {
+	position := &model.Vector3{X: 1}
+	m := &model.Model{
+		Config: model.Config{
+			Models: []model.ModelClass{{
+				Animations: []model.Animation{
+					{ClassName: "Door", Axis: "door_axis", AxisPosition: position, AxisDirection: position},
+					{ClassName: "Lid", AxisPosition: position, AxisDirection: position},
+					{ClassName: "Wheel", AxisPosition: position, AxisDirection: position, AxisCandidates: []string{"wheel_1_axis", "wheel_2_axis"}},
+					{ClassName: "Hidden"},
+				},
+			}},
+		},
+	}
+
+	var warnings []string
+	warnUnrecoveredAxes(m, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+
+	assert.Equal(t, []string{
+		"warning: animation Lid: no Memory LOD selection matches its axis, see the comment in model.cfg",
+		"warning: animation Wheel: axis is one of wheel_1_axis, wheel_2_axis, see the comment in model.cfg",
+	}, warnings)
 }

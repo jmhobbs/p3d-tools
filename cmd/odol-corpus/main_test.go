@@ -52,9 +52,6 @@ func TestParseOneTruncatedMLODIsAnErrorNotAPanic(t *testing.T) {
 	assert.Equal(t, "MLOD/P3DM", res.Format)
 }
 
-// The earlier run saw different geometry for the soda can and parsed the
-// junk file, so both should be reported.
-
 func TestFingerprintTracksLODShape(t *testing.T) {
 	a := &model.Model{LODs: []model.LOD{{Resolution: 1, Vertices: make([]model.Vector3, 3)}}}
 	b := &model.Model{LODs: []model.LOD{{Resolution: 1, Vertices: make([]model.Vector3, 4)}}}

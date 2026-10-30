@@ -2,7 +2,7 @@ package modelcfg
 
 import (
 	"bytes"
-	"fmt"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -17,13 +17,19 @@ var cfgTemplate = template.Must(template.New("model.cfg").Funcs(template.FuncMap
 		}
 		return s
 	},
-	"derefBool":  func(b *bool) bool { return *b },
-	"derefFloat": func(f *float32) float32 { return *f },
-	"formatFloat": func(v float32) string {
-		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.6f", v), "0"), ".")
-	},
+	"derefBool":    func(b *bool) bool { return *b },
+	"derefFloat":   func(f *float32) float32 { return *f },
+	"formatFloat":  formatFloat,
+	"formatVector": formatVector,
+	"quoteList":    quoteList,
 }).Parse(`class CfgSkeletons
 {
+	class Default
+	{
+		isDiscrete = 1;
+		skeletonInherit = "";
+		skeletonBones[] = {};
+	};
 {{- range .Skeletons}}
 	class {{.Name}} : {{parentOr .Parent "Default"}}
 	{
@@ -76,6 +82,11 @@ class CfgModels
 {{- end}}
 {{- if .Axis}}
 				axis = {{printf "%q" .Axis}};
+{{- else if and .AxisPosition .AxisDirection}}
+				// axis not recovered: pos ({{formatVector .AxisPosition}}) dir ({{formatVector .AxisDirection}})
+{{- if .AxisCandidates}}
+				// axis candidates: {{quoteList .AxisCandidates}}
+{{- end}}
 {{- end}}
 {{- if .Memory}}
 				memory = {{if derefBool .Memory}}true{{else}}false{{end}};
@@ -107,6 +118,24 @@ class CfgModels
 {{- end}}
 };
 `))
+
+// formatFloat writes the fewest digits that read back as the same float32,
+// in plain decimal so config parsers need not accept exponents.
+func formatFloat(v float32) string {
+	return strconv.FormatFloat(float64(v), 'f', -1, 32)
+}
+
+func formatVector(v *model.Vector3) string {
+	return strings.Join([]string{formatFloat(v.X), formatFloat(v.Y), formatFloat(v.Z)}, ", ")
+}
+
+func quoteList(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(value))
+	}
+	return strings.Join(quoted, ", ")
+}
 
 func Render(cfg model.Config) (string, error) {
 	var b bytes.Buffer

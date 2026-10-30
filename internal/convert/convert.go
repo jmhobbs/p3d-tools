@@ -8,6 +8,7 @@ package convert
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/jmhobbs/odol/internal/fbxexport"
 	"github.com/jmhobbs/odol/internal/modelcfg"
@@ -70,6 +71,7 @@ func ConvertToMLOD(data []byte, name string, log StepLogger) (p3d []byte, modelC
 	if err := ensureFullyDecoded(parsed); err != nil {
 		return nil, "", err
 	}
+	warnUnrecoveredAxes(parsed, log)
 
 	logStep(log, "writing output files")
 	p3d, err = mlod.Marshal(parsed)
@@ -124,6 +126,25 @@ func ConvertToFBX(data []byte, name string, ascii bool, log StepLogger) ([]byte,
 		return fbxexport.MarshalASCII(parsed)
 	}
 	return fbxexport.Marshal(parsed)
+}
+
+// warnUnrecoveredAxes names each animation that has an axis in the ODOL but
+// not exactly one matching Memory LOD selection, so model.cfg has only a
+// comment where its axis line belongs.
+func warnUnrecoveredAxes(parsed *model.Model, log StepLogger) {
+	for _, modelClass := range parsed.Config.Models {
+		for _, anim := range modelClass.Animations {
+			if anim.Axis != "" || anim.AxisPosition == nil || anim.AxisDirection == nil {
+				continue
+			}
+			if len(anim.AxisCandidates) > 0 {
+				logStep(log, "warning: animation %s: axis is one of %s, see the comment in model.cfg",
+					anim.ClassName, strings.Join(anim.AxisCandidates, ", "))
+				continue
+			}
+			logStep(log, "warning: animation %s: no Memory LOD selection matches its axis, see the comment in model.cfg", anim.ClassName)
+		}
+	}
 }
 
 func ensureFullyDecoded(parsed *model.Model) error {
