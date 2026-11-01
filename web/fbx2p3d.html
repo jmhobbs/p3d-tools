@@ -168,8 +168,16 @@
 
 <h2>Graphical LODs</h2>
 <p class="hint">
-  Order rows from most to least detailed. A row's resolution is its position: the first row is resolution 1, the next is 2, and so on.
+  Order rows from most to least detailed. A row's resolution is its position: the first row is the first resolution, the next is one higher, and so on.
 </p>
+<div class="field-row">
+  <label>First resolution
+    <select id="first-resolution">
+      <option value="1" selected>1</option>
+      <option value="0">0</option>
+    </select>
+  </label>
+</div>
 <table id="lod-table">
   <thead>
     <tr>

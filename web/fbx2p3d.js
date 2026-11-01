@@ -17,6 +17,7 @@ const workerClient = createWorkerClient('worker.js');
 const lodTableBody = document.querySelector('#lod-table tbody');
 const lodRowTemplate = document.getElementById('lod-row-template');
 const addLODButton = document.getElementById('add-lod');
+const firstResolutionSelect = document.getElementById('first-resolution');
 const textureInput = document.getElementById('texture');
 const materialInput = document.getElementById('material');
 const fireMaterialSelect = document.getElementById('fire-material');
@@ -60,13 +61,21 @@ try {
 
 // --- LOD rows ---
 
+// firstResolution is the first row's resolution: 1 by default, or 0 for
+// models whose most detailed LOD is resolution 0.
+function firstResolution() {
+  return Number(firstResolutionSelect.value);
+}
+
 // readRows lists the LOD rows in table order. A row's resolution is its
-// position (first row 1, next 2, and so on), so the most detailed LOD is
-// always the first row. A row without a file keeps its position.
+// position offset by firstResolution (with the default, first row 1, next
+// 2, and so on), so the most detailed LOD is always the first row. A row
+// without a file keeps its position.
 function readRows() {
+  const first = firstResolution();
   return Array.from(lodTableBody.rows, (row, index) => ({
     row,
-    resolution: index + 1,
+    resolution: first + index,
     file: row.querySelector('.fbx-file').files[0] || null,
   }));
 }
@@ -74,9 +83,10 @@ function readRows() {
 // renumberRows shows each row's resolution and disables the moves that
 // would leave the table.
 function renumberRows() {
+  const first = firstResolution();
   const rows = Array.from(lodTableBody.rows);
   rows.forEach((row, index) => {
-    row.querySelector('.resolution').textContent = index + 1;
+    row.querySelector('.resolution').textContent = first + index;
     row.querySelector('.move-up').disabled = index === 0;
     row.querySelector('.move-down').disabled = index === rows.length - 1;
   });
@@ -382,6 +392,7 @@ function formatScale() {
 
 scaleInput.addEventListener('input', () => schedulePreview());
 scaleInput.addEventListener('change', formatScale);
+firstResolutionSelect.addEventListener('change', rowsChanged);
 addLODButton.addEventListener('click', () => addLODRow());
 addLODRow();
 clearScaleReference();
