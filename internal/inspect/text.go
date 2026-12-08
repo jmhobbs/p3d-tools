@@ -44,6 +44,9 @@ func WriteText(w io.Writer, s Summary) error {
 			fmt.Fprintf(&b, "      bounding size (X,Y,Z): %.4fm x %.4fm x %.4fm\n",
 				lod.BoundingSize.X, lod.BoundingSize.Y, lod.BoundingSize.Z)
 		}
+		if lod.Orientation != nil {
+			writeOrientation(&b, *lod.Orientation)
+		}
 		if len(lod.Textures) > 0 {
 			fmt.Fprintf(&b, "      textures: %s\n", strings.Join(lod.Textures, ", "))
 		}
@@ -78,6 +81,27 @@ func WriteText(w io.Writer, s Summary) error {
 		fmt.Fprintf(&b, "  %s\n", mat)
 	}
 
+	if len(s.Warnings) > 0 {
+		fmt.Fprintf(&b, "\nWarnings (%d):\n", len(s.Warnings))
+		for _, warning := range s.Warnings {
+			fmt.Fprintf(&b, "  %s\n", warning)
+		}
+	}
+
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func writeOrientation(b *strings.Builder, o OrientationSummary) {
+	fmt.Fprintf(b, "      orientation: %d parts, %d closed, %d inside out, %d conflicting edges",
+		o.Parts, o.ClosedParts, o.InvertedClosedParts, o.ConflictingEdges)
+	if o.NormalCornersChecked > 0 {
+		agreeing := o.NormalCornersChecked - o.NormalCornersDisagreeing
+		fmt.Fprintf(b, ", normals agree with winding on %.1f%% of corners",
+			100*float64(agreeing)/float64(o.NormalCornersChecked))
+	}
+	b.WriteString("\n")
+	for _, warning := range o.Warnings {
+		fmt.Fprintf(b, "      warning: %s\n", warning)
+	}
 }

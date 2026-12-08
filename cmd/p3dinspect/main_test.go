@@ -16,13 +16,13 @@ func TestRunUnsupportedDemoFormat(t *testing.T) {
 	require.NoError(t, os.WriteFile(demoPath, []byte("SP3D"), 0o644))
 
 	var buf bytes.Buffer
-	err := run(demoPath, &buf, false)
+	err := run(demoPath, &buf, runOptions{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported format")
 }
 
 func TestRunNonexistentFile(t *testing.T) {
 	var buf bytes.Buffer
-	err := run(filepath.Join(t.TempDir(), "missing.p3d"), &buf, false)
+	err := run(filepath.Join(t.TempDir(), "missing.p3d"), &buf, runOptions{})
 	require.Error(t, err)
 }

@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/jmhobbs/odol/p3d/detector"
@@ -11,6 +12,13 @@ import (
 // partialParseProperty is the LOD property internal/odol sets when a LOD
 // could not be fully decoded (see internal/convert.ensureFullyDecoded).
 const partialParseProperty = "odol_partial_parse"
+
+// View LOD resolutions from Bohemia's table (see p3d/lodname).
+const (
+	viewGunnerResolution = 1000
+	viewPilotResolution  = 1100
+	viewCargoResolution  = 1200
+)
 
 type SelectionSummary struct {
 	Name        string `json:"name"`
@@ -38,12 +46,15 @@ type LODSummary struct {
 	// confirmation prompt reports. Only measured for graphical LODs (see
 	// lodname.IsGraphical); nil for functional/shadow/geometry/memory
 	// LODs, where a bounding box isn't a meaningful measurement.
-	BoundingSize *model.Vector3     `json:"boundingSize,omitempty"`
-	Textures     []string           `json:"textures"`
-	Materials    []string           `json:"materials"`
-	Selections   []SelectionSummary `json:"selections"`
-	Proxies      []ProxySummary     `json:"proxies"`
-	Properties   map[string]string  `json:"properties,omitempty"`
+	BoundingSize *model.Vector3 `json:"boundingSize,omitempty"`
+	// Orientation reports which way the LOD's faces point. Nil for LODs
+	// without faces.
+	Orientation *OrientationSummary `json:"orientation,omitempty"`
+	Textures    []string            `json:"textures"`
+	Materials   []string            `json:"materials"`
+	Selections  []SelectionSummary  `json:"selections"`
+	Proxies     []ProxySummary      `json:"proxies"`
+	Properties  map[string]string   `json:"properties,omitempty"`
 }
 
 type SkeletonSummary struct {
@@ -71,6 +82,9 @@ type Summary struct {
 	LODs           []LODSummary        `json:"lods"`
 	Textures       []string            `json:"textures"`
 	Materials      []string            `json:"materials"`
+	// Warnings collects every LOD's orientation warnings, each prefixed
+	// with its LOD, so scripts can check one list.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Summarize builds a Summary of m for CLI/JSON reporting. format labels the
@@ -97,6 +111,11 @@ func Summarize(m *model.Model, format detector.P3DFormat) Summary {
 			allMaterials[mat] = struct{}{}
 		}
 		s.LODs = append(s.LODs, lodSummary)
+		if lodSummary.Orientation != nil {
+			for _, warning := range lodSummary.Orientation.Warnings {
+				s.Warnings = append(s.Warnings, fmt.Sprintf("LOD [%d] %s: %s", i, lodSummary.ResolutionName, warning))
+			}
+		}
 	}
 
 	s.Textures = sortedKeys(allTextures)
@@ -162,6 +181,11 @@ func summarizeLOD(index int, lod model.LOD) LODSummary {
 		boundingSizeValue = &size
 	}
 
+	var orientation *OrientationSummary
+	if len(lod.Faces) > 0 {
+		orientation = checkOrientation(lod, rendersWithNormals(lod.Resolution))
+	}
+
 	return LODSummary{
 		Index:          index,
 		Resolution:     lod.Resolution,
@@ -172,12 +196,24 @@ func summarizeLOD(index int, lod model.LOD) LODSummary {
 		TriangleCount:  triangles,
 		UVSetCount:     len(lod.UVSets),
 		BoundingSize:   boundingSizeValue,
+		Orientation:    orientation,
 		Textures:       sortedKeys(textures),
 		Materials:      sortedKeys(materials),
 		Selections:     selections,
 		Proxies:        proxies,
 		Properties:     lod.Properties,
 	}
+}
+
+// rendersWithNormals reports whether the engine shades a LOD with its
+// stored normals: the graphical LODs and the View Gunner, View Pilot and
+// View Cargo LODs. Geometry and Memory LODs carry normals nothing reads.
+func rendersWithNormals(resolution float32) bool {
+	switch resolution {
+	case viewGunnerResolution, viewPilotResolution, viewCargoResolution:
+		return true
+	}
+	return lodname.IsGraphical(resolution)
 }
 
 // boundingSize returns the (width, height, depth) extent of vertices along
