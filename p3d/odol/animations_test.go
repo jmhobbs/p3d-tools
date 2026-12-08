@@ -17,7 +17,8 @@ import (
 type animationPrefixOptions struct {
 	animsExist    bool
 	emptySection  bool // count 0 and resolution count -1
-	arma3Fields   bool // two extra floats before sourceAddress
+	arma3Fields   bool // two extra floats before sourceAddress, and unHideValue
+	hideRecord    bool // a second animation that hides bone 1
 	sourceAddress uint32
 }
 
@@ -52,7 +53,11 @@ func animationMetadataPrefix(t *testing.T, options animationPrefixOptions) []byt
 		return buf.Bytes()
 	}
 
-	write(uint32(1)) // animation count
+	animationCount := uint32(1)
+	if options.hideRecord {
+		animationCount = 2
+	}
+	write(animationCount)
 	write(uint32(0)) // rotation
 	writeString("Door")
 	writeString("doors")
@@ -62,11 +67,33 @@ func animationMetadataPrefix(t *testing.T, options animationPrefixOptions) []byt
 	}
 	write(options.sourceAddress)
 	write(float32(0), float32(1.5))
+	if options.hideRecord {
+		write(uint32(9)) // hide
+		writeString("HideHandle")
+		writeString("damage")
+		write(float32(0), float32(1), float32(0), float32(1))
+		if options.arma3Fields {
+			write(float32(0), float32(0))
+		}
+		write(uint32(0))     // sourceAddress
+		write(float32(0.25)) // hideValue
+		if options.arma3Fields {
+			write(float32(0.75)) // unHideValue
+		}
+	}
 
-	write(int32(1))                                   // resolution count
-	write(uint32(2), uint32(1), uint32(0), uint32(0)) // Bones2Anims: door -> [0], handle -> []
-	write(int32(0))                                   // Anims2Bones: Door -> door
-	write([3]float32{0, 1, 0}, [3]float32{1, 0, 0})   // axis position and direction
+	write(int32(1)) // resolution count
+	write(uint32(2), uint32(1), uint32(0))
+	if options.hideRecord {
+		write(uint32(1), uint32(1)) // Bones2Anims: door -> [0], handle -> [1]
+	} else {
+		write(uint32(0)) // Bones2Anims: door -> [0], handle -> []
+	}
+	write(int32(0))                                 // Anims2Bones: Door -> door
+	write([3]float32{0, 1, 0}, [3]float32{1, 0, 0}) // axis position and direction
+	if options.hideRecord {
+		write(int32(1)) // Anims2Bones: HideHandle -> handle, no axis
+	}
 	return buf.Bytes()
 }
 
@@ -86,6 +113,16 @@ func TestParseMetadataAnimationSection(t *testing.T) {
 			name:      "Arma 3 layout",
 			options:   animationPrefixOptions{animsExist: true, arma3Fields: true, sourceAddress: 1},
 			wantCount: 1,
+		},
+		{
+			name:      "DayZ layout with a hide record",
+			options:   animationPrefixOptions{animsExist: true, hideRecord: true, sourceAddress: 1},
+			wantCount: 2,
+		},
+		{
+			name:      "Arma 3 layout with a hide record",
+			options:   animationPrefixOptions{animsExist: true, arma3Fields: true, hideRecord: true, sourceAddress: 1},
+			wantCount: 2,
 		},
 		{
 			name:    "no animations",
@@ -129,6 +166,13 @@ func TestParseMetadataAnimationSection(t *testing.T) {
 			assert.InDelta(t, 1.5, *door.angle1, 1e-6)
 			require.Len(t, anims.animsToBones, 1)
 			assert.Equal(t, int32(0), anims.animsToBones[0].bones[0].boneIndex)
+			if tt.options.hideRecord {
+				hide := anims.classes[1]
+				assert.Equal(t, "HideHandle", hide.className)
+				require.NotNil(t, hide.hideValue)
+				assert.InDelta(t, 0.25, *hide.hideValue, 1e-6)
+				assert.Equal(t, int32(1), anims.animsToBones[0].bones[1].boneIndex)
+			}
 		})
 	}
 }

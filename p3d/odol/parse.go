@@ -32,7 +32,8 @@ const (
 	// sample uses it, raw versions 53 to 56.
 	animationLayoutDayZ animationLayout = iota
 	// animationLayoutArma3 has two more 4-byte fields before sourceAddress,
-	// per the "IF ARMA3" layout in docs/ODOLV4x.txt. No sample covers it.
+	// per the "IF ARMA3" layout in docs/ODOLV4x.txt, and an unHideValue
+	// after hideValue. No sample covers it.
 	animationLayoutArma3
 )
 
@@ -1646,7 +1647,8 @@ func (p *parser) readAnimationClass(layout animationLayout) (rawAnimationClass, 
 			return rawAnimationClass{}, err
 		}
 		anim.hideValue = &hideValue
-		if p.version >= 55 {
+		// DayZ stores hideValue alone, up to raw version 56 at least.
+		if layout == animationLayoutArma3 {
 			if _, err := p.readF32(); err != nil {
 				return rawAnimationClass{}, err
 			}
