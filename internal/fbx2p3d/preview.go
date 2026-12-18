@@ -11,9 +11,10 @@ import (
 
 // MeshBuffers is one LOD's geometry flattened for WebGL.
 type MeshBuffers struct {
-	// Positions holds x, y, z for every MLOD point, in meters, in P3D axes
-	// (no mirroring - the same axes internal/fbxexport writes, and so the
-	// same axes the P3D converter page's FBX preview shows).
+	// Positions holds x, y, z for every MLOD point, in meters, with X
+	// mirrored from the left-handed game into WebGL's right-handed axes,
+	// the same mirror internal/fbxexport writes. The model looks the way it
+	// does in game and in the source FBX.
 	Positions []float32
 	// Triangles holds 3 point indices per triangle, counter-clockwise front
 	// faces (WebGL's default).
@@ -21,16 +22,17 @@ type MeshBuffers struct {
 }
 
 // TriangulateForWebGL fans every face from its first point, the same
-// diagonal the engine uses for an MLOD quad, and reverses MLOD's clockwise
-// front-face winding to WebGL's counter-clockwise one.
+// diagonal the engine uses for an MLOD quad. Mirroring X turns MLOD's
+// clockwise front faces into WebGL's counter-clockwise ones, so each
+// triangle keeps its corner order.
 func TriangulateForWebGL(lod model.LOD) MeshBuffers {
 	mesh := MeshBuffers{Positions: make([]float32, 0, len(lod.Vertices)*3)}
 	for _, v := range lod.Vertices {
-		mesh.Positions = append(mesh.Positions, v.X, v.Y, v.Z)
+		mesh.Positions = append(mesh.Positions, -v.X, v.Y, v.Z)
 	}
 	for _, face := range lod.Faces {
 		for k := 1; k+1 < len(face.Indices); k++ {
-			mesh.Triangles = append(mesh.Triangles, face.Indices[0], face.Indices[k+1], face.Indices[k])
+			mesh.Triangles = append(mesh.Triangles, face.Indices[0], face.Indices[k], face.Indices[k+1])
 		}
 	}
 	return mesh

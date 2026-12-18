@@ -7,9 +7,13 @@ import (
 )
 
 // NormalConvention says how an FBX file's normals relate to its geometry,
-// and so how they convert to MLOD normals. MLOD stores normals inverted:
-// along the right-hand normal of its clockwise face order (see
+// and so how its points and normals convert to MLOD. MLOD stores normals
+// inverted: along the right-hand normal of its clockwise face order (see
 // docs/P3D File Format - MLOD.txt). Every sample P3D measures this way.
+//
+// The convention also says which axes the file is in. A standard file is a
+// true right-handed FBX, so its X is mirrored into the left-handed game. A
+// DayZ-layout file holds the game's own coordinates and is not mirrored.
 type NormalConvention int
 
 const (
@@ -17,13 +21,14 @@ const (
 	// whichever puts more normals along the MLOD convention for that
 	// geometry's own faces. A tie picks DayZ.
 	NormalConventionAuto NormalConvention = iota
-	// NormalConventionDayZ is what DayZ tools and internal/fbxexport write:
-	// the MLOD normal with Z mirrored (see the exporter's
-	// TestBuildSceneNormalZIsNegated). Converting mirrors Z back.
+	// NormalConventionDayZ is what DayZ tools and odol-convert v0.1.5 and
+	// earlier write: game coordinates copied straight into the FBX, and the
+	// MLOD normal with Z mirrored. Converting keeps the points and mirrors
+	// the normals' Z back.
 	NormalConventionDayZ
-	// NormalConventionStandard is plain FBX, as Blender writes it: normals
-	// agree with the counter-clockwise winding. Converting negates all three
-	// components.
+	// NormalConventionStandard is plain right-handed FBX, as Blender and
+	// internal/fbxexport write it: normals agree with the counter-clockwise
+	// winding. Converting mirrors X and turns the normals inward.
 	NormalConventionStandard
 )
 
@@ -61,19 +66,30 @@ func ParseNormalConvention(name string) (NormalConvention, error) {
 	return 0, fmt.Errorf("unknown normal convention %q (want one of: auto, dayz, standard)", name)
 }
 
+// mirrorsX reports whether points under convention c, which must not be
+// NormalConventionAuto, are mirrored on X from the right-handed FBX into
+// the left-handed game.
+func (c NormalConvention) mirrorsX() bool {
+	return c == NormalConventionStandard
+}
+
 // toMLOD converts one raw FBX normal under convention c, which must not be
-// NormalConventionAuto.
-func (c NormalConvention) toMLOD(raw model.Vector3) model.Vector3 {
+// NormalConventionAuto, applying the parent Model transform xf in the
+// file's own axes.
+func (c NormalConvention) toMLOD(raw model.Vector3, xf transform) model.Vector3 {
 	if c == NormalConventionStandard {
-		return model.Vector3{X: -raw.X, Y: -raw.Y, Z: -raw.Z}
+		n := xf.applyNormal(raw)
+		return model.Vector3{X: n.X, Y: -n.Y, Z: -n.Z}
 	}
-	return model.Vector3{X: raw.X, Y: raw.Y, Z: -raw.Z}
+	return xf.applyNormal(model.Vector3{X: raw.X, Y: raw.Y, Z: -raw.Z})
 }
 
 // detectNormalConvention counts, for each convention, the face corners whose
-// converted normal points along the Newell normal of the face in MLOD
-// (clockwise) order, and returns the convention with more. faces must
-// already be in MLOD order and index rawNormals through NormalIndices.
+// normal agrees with the Newell normal of its face, and returns the
+// convention with more. faces must still be in FBX order (counter-clockwise
+// from outside) and index rawNormals through NormalIndices. A standard
+// normal points along that Newell normal. A DayZ normal, once its Z is
+// mirrored back, points against it, along the MLOD face order.
 func detectNormalConvention(vertices []model.Vector3, faces []model.Face, rawNormals []model.Vector3) NormalConvention {
 	dayzAgree, standardAgree := 0, 0
 	for _, face := range faces {
@@ -84,10 +100,10 @@ func detectNormalConvention(vertices []model.Vector3, faces []model.Face, rawNor
 		faceNormal := newellNormal(corners)
 		for _, normalIdx := range face.NormalIndices {
 			raw := rawNormals[normalIdx]
-			if dot3(faceNormal, vector3ToFloat64(NormalConventionDayZ.toMLOD(raw))) > 0 {
+			if dot3(faceNormal, vector3ToFloat64(model.Vector3{X: raw.X, Y: raw.Y, Z: -raw.Z})) < 0 {
 				dayzAgree++
 			}
-			if dot3(faceNormal, vector3ToFloat64(NormalConventionStandard.toMLOD(raw))) > 0 {
+			if dot3(faceNormal, vector3ToFloat64(raw)) > 0 {
 				standardAgree++
 			}
 		}

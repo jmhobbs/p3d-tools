@@ -139,29 +139,26 @@ func buildPart(lod *model.LOD, group componentGroup, partNumber int, matIndexOf 
 		vertexRemap[orig] = li
 		v := lod.Vertices[orig]
 		vertices = append(vertices,
-			float64(v.X)*metersToCentimeters,
+			-float64(v.X)*metersToCentimeters,
 			float64(v.Y)*metersToCentimeters,
 			float64(v.Z)*metersToCentimeters,
 		)
 		return li
 	}
 
-	// ODOL/MLOD winding is CW from outside; FBX expects CCW. Fix the winding
-	// up to match using the exact permutation docs/P3D Lod Faces.txt's
-	// "Polygon Vertex Order" table documents (1st,4th,3rd,2nd for a quad;
-	// 1st,3rd,2nd for a triangle) - NOT a full reversal. See fixWinding in
-	// internal/fbximport/import.go (the inverse direction) for why this
-	// distinction matters: for a quad, MLOD stores it unsplit and the
-	// engine fan-triangulates from vertex 0, so whichever source vertex
-	// ends up in slot 0 picks the diagonal. windingFixedSourceIndex is a
-	// self-inverse permutation, so applying it here and again on import
-	// composes back to the identity, same as the old full-reversal did.
+	// The game is left-handed and FBX is right-handed, so X is mirrored
+	// (localVertexIndex), keeping FBX's Y up and Z front. That mirror alone
+	// turns MLOD's clockwise-from-outside corner order into FBX's counter-
+	// clockwise one, so corners keep their order, and corner 0, which picks
+	// the diagonal the engine fans an MLOD quad from, stays corner 0. MLOD
+	// normals point inward (see internal/inspect/orientation.go), so each
+	// is mirrored and turned outward, as a plain FBX's are.
 	for _, faceIdx := range group.faceIndices {
 		face := lod.Faces[faceIdx]
 		n := len(face.Indices)
 
 		for slot := 0; slot < n; slot++ {
-			localIdx := localVertexIndex(face.Indices[windingFixedSourceIndex(slot, n)])
+			localIdx := localVertexIndex(face.Indices[slot])
 			if slot == n-1 {
 				polyIndex = append(polyIndex, -localIdx-1)
 			} else {
@@ -170,24 +167,22 @@ func buildPart(lod *model.LOD, group componentGroup, partNumber int, matIndexOf 
 		}
 
 		for slot := 0; slot < n; slot++ {
-			srcI := windingFixedSourceIndex(slot, n)
 			normalIdx := uint32(0)
-			if srcI < len(face.NormalIndices) {
-				normalIdx = face.NormalIndices[srcI]
+			if slot < len(face.NormalIndices) {
+				normalIdx = face.NormalIndices[slot]
 			}
 			if int(normalIdx) < len(lod.Normals) {
 				nrm := lod.Normals[normalIdx]
-				normals = append(normals, float64(nrm.X), float64(nrm.Y), -float64(nrm.Z))
+				normals = append(normals, float64(nrm.X), -float64(nrm.Y), -float64(nrm.Z))
 			} else {
 				normals = append(normals, 0, 0, 0)
 			}
 		}
 
 		for slot := 0; slot < n; slot++ {
-			srcI := windingFixedSourceIndex(slot, n)
 			var uv model.UV
-			if srcI < len(face.UVs) {
-				uv = face.UVs[srcI]
+			if slot < len(face.UVs) {
+				uv = face.UVs[slot]
 			}
 			primaryUVs = append(primaryUVs, float64(uv.U), fbxV(uv.V))
 		}
@@ -198,10 +193,7 @@ func buildPart(lod *model.LOD, group componentGroup, partNumber int, matIndexOf 
 		uvSet := lod.UVSets[setIdx]
 		var channel []float64
 		for _, faceIdx := range group.faceIndices {
-			face := lod.Faces[faceIdx]
-			n := len(face.Indices)
-			for slot := 0; slot < n; slot++ {
-				vi := face.Indices[windingFixedSourceIndex(slot, n)]
+			for _, vi := range lod.Faces[faceIdx].Indices {
 				var uv model.UV
 				if int(vi) < len(uvSet) {
 					uv = uvSet[vi]
@@ -240,20 +232,6 @@ func buildPart(lod *model.LOD, group componentGroup, partNumber int, matIndexOf 
 		},
 		localMaterials: localMaterials,
 	}
-}
-
-// windingFixedSourceIndex maps an output slot to the source descriptor index
-// it should read from, applying docs/P3D Lod Faces.txt's documented
-// "Polygon Vertex Order" permutation (1st,4th,3rd,2nd for a quad;
-// 1st,3rd,2nd for a triangle): slot 0 keeps the source's first descriptor,
-// every other slot reads back-to-front. This is an involution (applying it
-// twice returns the original index), which is what lets
-// internal/fbximport.fixWinding use the identical formula to undo it.
-func windingFixedSourceIndex(slot, n int) int {
-	if slot == 0 {
-		return 0
-	}
-	return n - slot
 }
 
 // filteredProperties returns the LOD property map and an ordered key slice,

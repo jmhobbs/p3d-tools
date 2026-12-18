@@ -1,6 +1,7 @@
 package fbximport
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -9,6 +10,8 @@ import (
 
 	"github.com/jmhobbs/odol/internal/fbxbinary"
 	"github.com/jmhobbs/odol/internal/fbxexport"
+	"github.com/jmhobbs/odol/internal/inspect"
+	"github.com/jmhobbs/odol/p3d/detector"
 	"github.com/jmhobbs/odol/p3d/model"
 )
 
@@ -87,7 +90,7 @@ func TestImportRoundTripsSyntheticTriangle(t *testing.T) {
 	data, err := fbxexport.Marshal(want)
 	require.NoError(t, err)
 
-	mesh, err := Import(data, NormalConventionDayZ)
+	mesh, err := Import(data, NormalConventionStandard)
 	require.NoError(t, err)
 
 	wantLOD := want.LODs[0]
@@ -169,7 +172,7 @@ func TestImportMergesDisconnectedComponents(t *testing.T) {
 	data, err := fbxexport.Marshal(m)
 	require.NoError(t, err)
 
-	mesh, err := Import(data, NormalConventionDayZ)
+	mesh, err := Import(data, NormalConventionStandard)
 	require.NoError(t, err)
 
 	assert.Len(t, mesh.Vertices, 6, "both disconnected parts' vertices must be merged")
@@ -274,7 +277,7 @@ func triangleGeometryNode() *fbxbinary.Node {
 // face" bug, invisible to a per-corner UV value check since each corner's
 // own UV stays individually correct).
 func TestDecodeGeometryQuadWindingMatchesDocumentedPermutation(t *testing.T) {
-	geometry, err := decodeGeometry(quadGeometryNode(), NormalConventionDayZ)
+	geometry, err := decodeGeometry(quadGeometryNode(), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	faces := geometry.faces
 	require.Len(t, faces, 1)
@@ -292,7 +295,7 @@ func TestDecodeGeometryQuadWindingMatchesDocumentedPermutation(t *testing.T) {
 // full reversal - there's no diagonal ambiguity for a 3-vertex polygon, but
 // this pins the exact index order down regardless.
 func TestDecodeGeometryTriangleWindingMatchesDocumentedPermutation(t *testing.T) {
-	geometry, err := decodeGeometry(triangleGeometryNode(), NormalConventionDayZ)
+	geometry, err := decodeGeometry(triangleGeometryNode(), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	faces := geometry.faces
 	require.Len(t, faces, 1)
@@ -309,7 +312,7 @@ func TestDecodeGeometryTriangleWindingMatchesDocumentedPermutation(t *testing.T)
 func TestDecodeGeometryFlipsV(t *testing.T) {
 	corners := []model.Vector3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}}
 	fbxUVs := []model.UV{{U: 0.25, V: 0.1}, {U: 0.25, V: 0.1}, {U: 0.25, V: 0.1}}
-	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, fbxUVs), NormalConventionDayZ)
+	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, fbxUVs), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	require.Len(t, geometry.faces, 1)
 
@@ -332,7 +335,7 @@ func TestImportRoundTripKeepsUVsExact(t *testing.T) {
 	data, err := fbxexport.Marshal(want)
 	require.NoError(t, err)
 
-	mesh, err := Import(data, NormalConventionDayZ)
+	mesh, err := Import(data, NormalConventionStandard)
 	require.NoError(t, err)
 	require.Len(t, mesh.Faces, 1)
 
@@ -377,7 +380,7 @@ func TestDecodeGeometryFanTriangulatesLargerPolygons(t *testing.T) {
 		},
 	}
 
-	geometry, err := decodeGeometry(g, NormalConventionDayZ)
+	geometry, err := decodeGeometry(g, identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	normals, faces := geometry.normals, geometry.faces
 
@@ -471,7 +474,7 @@ func distinctCornerUVs(count int) []model.UV {
 // vertex index.
 func TestDecodeGeometryTriangulatesConcavePolygon(t *testing.T) {
 	corners := uShapeCorners()
-	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, distinctCornerUVs(len(corners))), NormalConventionDayZ)
+	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, distinctCornerUVs(len(corners))), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	assert.Zero(t, geometry.bestEffortPolygons)
 	assert.Len(t, geometry.normals, len(corners), "one pooled normal per polygon occurrence")
@@ -499,7 +502,7 @@ func TestDecodeGeometryTriangulatesConcavePolygon(t *testing.T) {
 
 func TestDecodeGeometrySplitsQuadThatFoldsOnEngineDiagonal(t *testing.T) {
 	corners := dartQuadCorners()
-	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, distinctCornerUVs(len(corners))), NormalConventionDayZ)
+	geometry, err := decodeGeometry(singlePolygonGeometryNode(corners, distinctCornerUVs(len(corners))), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 
 	// Blender's 1-3 split, triangles (0,1,3) and (1,2,3), each reordered by
@@ -518,7 +521,7 @@ func TestDecodeGeometrySplitsQuadThatFoldsOnEngineDiagonal(t *testing.T) {
 
 func TestDecodeGeometryCountsBestEffortPolygons(t *testing.T) {
 	collinear := []model.Vector3{{X: 0}, {X: 1}, {X: 2}, {X: 3}, {X: 4}}
-	geometry, err := decodeGeometry(singlePolygonGeometryNode(collinear, distinctCornerUVs(len(collinear))), NormalConventionDayZ)
+	geometry, err := decodeGeometry(singlePolygonGeometryNode(collinear, distinctCornerUVs(len(collinear))), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 
 	assert.Len(t, geometry.faces, 3)
@@ -544,7 +547,7 @@ func TestDecodeGeometryRejectsDegeneratePolygons(t *testing.T) {
 		},
 	}
 
-	_, err := decodeGeometry(g, NormalConventionDayZ)
+	_, err := decodeGeometry(g, identityTransform(), NormalConventionDayZ)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported")
 }
@@ -575,10 +578,11 @@ func twoTriangleGeometry(normalLayerChildren []*fbxbinary.Node) *fbxbinary.Node 
 	}
 }
 
-// pointNormal is a distinct normal per control point. Its Z is non-zero so
-// the import-side Z negation is checked too.
+// pointNormal is a distinct unit normal per control point. Its Z is
+// non-zero so the import-side Z negation is checked too.
 func pointNormal(point int) model.Vector3 {
-	return model.Vector3{X: float32(point + 1), Y: 0, Z: float32(point+1) * 10}
+	angle := float64(point+1) / 10
+	return model.Vector3{X: float32(math.Sin(angle)), Y: 0, Z: float32(math.Cos(angle))}
 }
 
 func TestDecodeGeometryResolvesByVerticeNormals(t *testing.T) {
@@ -614,7 +618,7 @@ func TestDecodeGeometryResolvesByVerticeNormals(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			geometry, err := decodeGeometry(twoTriangleGeometry(tc.children), NormalConventionDayZ)
+			geometry, err := decodeGeometry(twoTriangleGeometry(tc.children), identityTransform(), NormalConventionDayZ)
 			require.NoError(t, err)
 			require.Len(t, geometry.faces, 2)
 
@@ -622,7 +626,7 @@ func TestDecodeGeometryResolvesByVerticeNormals(t *testing.T) {
 				for corner, point := range face.Indices {
 					want := pointNormal(int(point))
 					want.Z = -want.Z
-					assert.Equalf(t, want, geometry.normals[face.NormalIndices[corner]], "normal for point %d", point)
+					approxVec3(t, want, geometry.normals[face.NormalIndices[corner]], 1e-6, fmt.Sprintf("normal for point %d", point))
 				}
 			}
 		})
@@ -635,7 +639,7 @@ func TestDecodeGeometryResolvesPerPolygonAndAllSameNormals(t *testing.T) {
 			{Name: "MappingInformationType", Props: []any{"ByPolygon"}},
 			{Name: "ReferenceInformationType", Props: []any{"Direct"}},
 			{Name: "Normals", Props: []any{[]float64{1, 0, 0, 0, 1, 0}}},
-		}), NormalConventionDayZ)
+		}), identityTransform(), NormalConventionDayZ)
 		require.NoError(t, err)
 		require.Len(t, geometry.faces, 2)
 
@@ -652,7 +656,7 @@ func TestDecodeGeometryResolvesPerPolygonAndAllSameNormals(t *testing.T) {
 			{Name: "MappingInformationType", Props: []any{"AllSame"}},
 			{Name: "ReferenceInformationType", Props: []any{"Direct"}},
 			{Name: "Normals", Props: []any{[]float64{0, 1, 0}}},
-		}), NormalConventionDayZ)
+		}), identityTransform(), NormalConventionDayZ)
 		require.NoError(t, err)
 		require.Len(t, geometry.normals, 6)
 
@@ -667,7 +671,7 @@ func TestDecodeGeometryRejectsUnknownMapping(t *testing.T) {
 		{Name: "MappingInformationType", Props: []any{"ByEdge"}},
 		{Name: "ReferenceInformationType", Props: []any{"Direct"}},
 		{Name: "Normals", Props: []any{make([]float64, 5*3)}},
-	}), NormalConventionDayZ)
+	}), identityTransform(), NormalConventionDayZ)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unsupported MappingInformationType "ByEdge"`)
 }
@@ -745,15 +749,19 @@ func TestDecodeGeometryAutoDetectsNormalConvention(t *testing.T) {
 		name      string
 		rawNormal func(outward model.Vector3) model.Vector3
 		want      NormalConvention
+		// wantX is the X the cube's 100 cm corners land on. A DayZ-layout
+		// file holds game coordinates, so only a standard one is mirrored.
+		wantX float32
 	}{
-		{name: "standard", rawNormal: standardFBXNormal, want: NormalConventionStandard},
-		{name: "dayz", rawNormal: dayzFBXNormal, want: NormalConventionDayZ},
+		{name: "standard", rawNormal: standardFBXNormal, want: NormalConventionStandard, wantX: -1},
+		{name: "dayz", rawNormal: dayzFBXNormal, want: NormalConventionDayZ, wantX: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			geometry, err := decodeGeometry(cubeGeometry(tc.rawNormal), NormalConventionAuto)
+			geometry, err := decodeGeometry(cubeGeometry(tc.rawNormal), identityTransform(), NormalConventionAuto)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, geometry.normalConvention)
+			assert.Contains(t, geometry.vertices, model.Vector3{X: tc.wantX, Y: 0, Z: 0})
 
 			// MLOD normals point along the right-hand normal of the
 			// clockwise (MLOD-order) face, the way every sample P3D does.
@@ -769,7 +777,7 @@ func TestDecodeGeometryAutoDetectsNormalConvention(t *testing.T) {
 }
 
 func TestDecodeGeometryExplicitNormalConventionOverridesDetection(t *testing.T) {
-	geometry, err := decodeGeometry(cubeGeometry(standardFBXNormal), NormalConventionDayZ)
+	geometry, err := decodeGeometry(cubeGeometry(standardFBXNormal), identityTransform(), NormalConventionDayZ)
 	require.NoError(t, err)
 	assert.Equal(t, NormalConventionDayZ, geometry.normalConvention)
 
@@ -781,4 +789,121 @@ func TestDecodeGeometryExplicitNormalConventionOverridesDetection(t *testing.T) 
 			assert.Equalf(t, want, geometry.normals[normalIndex], "face %d", faceIndex)
 		}
 	}
+}
+
+// slantedPrismModel is a closed triangular prism with no mirror symmetry
+// and one material, in MLOD's convention as vanilla models measure it (see
+// internal/inspect/orientation.go): each face's right-hand normal points
+// into the mesh, and so do its stored normals. Faces are oriented against
+// the prism's centroid rather than hand-wound, so the fixture does not
+// depend on the code under test.
+func slantedPrismModel() *model.Model {
+	vertices := []model.Vector3{
+		{X: 0, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0},
+		{X: 0.5, Y: 0, Z: 3}, {X: 2.5, Y: 0, Z: 3}, {X: 0.5, Y: 1, Z: 3},
+	}
+	polygons := [][]uint32{{0, 1, 2}, {3, 4, 5}, {0, 1, 4, 3}, {1, 2, 5, 4}, {2, 0, 3, 5}}
+	centroid := centerOf(vertices)
+
+	lod := model.LOD{Resolution: 1, Vertices: vertices}
+	for _, polygon := range polygons {
+		corners := make([]model.Vector3, len(polygon))
+		for i, point := range polygon {
+			corners[i] = vertices[point]
+		}
+		toCentroid := centerOf(corners)
+		toCentroid = model.Vector3{X: centroid.X - toCentroid.X, Y: centroid.Y - toCentroid.Y, Z: centroid.Z - toCentroid.Z}
+		if dot3(newellNormal(corners), vector3ToFloat64(toCentroid)) < 0 {
+			for i, j := 1, len(polygon)-1; i < j; i, j = i+1, j-1 {
+				polygon[i], polygon[j] = polygon[j], polygon[i]
+				corners[i], corners[j] = corners[j], corners[i]
+			}
+		}
+		n := newellNormal(corners)
+		length := math.Sqrt(dot3(n, n))
+		inward := model.Vector3{X: float32(n[0] / length), Y: float32(n[1] / length), Z: float32(n[2] / length)}
+		face := model.Face{Indices: polygon, Texture: "a\\b_co.paa", Material: "a\\b.rvmat"}
+		for _, point := range polygon {
+			lod.Normals = append(lod.Normals, inward)
+			face.NormalIndices = append(face.NormalIndices, uint32(len(lod.Normals)-1))
+			face.UVs = append(face.UVs, model.UV{U: vertices[point].X / 4, V: vertices[point].Z / 4})
+		}
+		lod.Faces = append(lod.Faces, face)
+	}
+	return &model.Model{Name: "prism", LODs: []model.LOD{lod}}
+}
+
+func centerOf(points []model.Vector3) model.Vector3 {
+	var c model.Vector3
+	for _, p := range points {
+		c.X += p.X / float32(len(points))
+		c.Y += p.Y / float32(len(points))
+		c.Z += p.Z / float32(len(points))
+	}
+	return c
+}
+
+// requireOrientationPasses runs p3dinspect's orientation check on lod as a
+// graphical LOD.
+func requireOrientationPasses(t *testing.T, lod model.LOD) {
+	t.Helper()
+	summary := inspect.Summarize(&model.Model{LODs: []model.LOD{lod}}, detector.P3DFormat{Family: detector.P3DFamilyMLOD})
+	require.Len(t, summary.LODs, 1)
+	orientation := summary.LODs[0].Orientation
+	require.NotNil(t, orientation)
+	assert.Equal(t, 1, orientation.ClosedParts)
+	assert.Zero(t, orientation.InvertedClosedParts)
+	assert.Zero(t, orientation.NormalCornersDisagreeing)
+	assert.Positive(t, orientation.NormalCornersChecked)
+	assert.Empty(t, orientation.Warnings)
+}
+
+// TestImportRoundTripIsExact sends an asymmetric prism through the FBX
+// exporter and back, and expects every face to come back corner for corner:
+// same positions, same corner order (so quads keep their diagonal), same
+// normals and UVs. The export and import mirrors must cancel; either one
+// alone moves the 2.5 m corner to X = -2.5.
+func TestImportRoundTripIsExact(t *testing.T) {
+	want := slantedPrismModel()
+	requireOrientationPasses(t, want.LODs[0])
+	data, err := fbxexport.Marshal(want)
+	require.NoError(t, err)
+
+	mesh, err := Import(data, NormalConventionAuto)
+	require.NoError(t, err)
+	assert.Equal(t, []NormalConvention{NormalConventionStandard}, mesh.NormalConventions, "the exporter writes plain right-handed FBX normals")
+
+	wantLOD := want.LODs[0]
+	require.Len(t, mesh.Faces, len(wantLOD.Faces))
+	for faceIndex, wantFace := range wantLOD.Faces {
+		gotFace := mesh.Faces[faceIndex]
+		require.Len(t, gotFace.Indices, len(wantFace.Indices))
+		for corner := range wantFace.Indices {
+			approxVec3(t, wantLOD.Vertices[wantFace.Indices[corner]], mesh.Vertices[gotFace.Indices[corner]], 1e-6, "position")
+			approxVec3(t, wantLOD.Normals[wantFace.NormalIndices[corner]], mesh.Normals[gotFace.NormalIndices[corner]], 1e-6, "normal")
+			assert.Equal(t, wantFace.UVs[corner], gotFace.UVs[corner], "UV")
+		}
+	}
+
+	requireOrientationPasses(t, model.LOD{Resolution: 1, Vertices: mesh.Vertices, Normals: mesh.Normals, Faces: mesh.Faces})
+}
+
+// TestDecodeGeometryMirrorsBlenderFBXIntoGameAxes imports a cube the way
+// Blender writes one: right-handed, counter-clockwise from outside, outward
+// normals, filling 0 to 100 cm on every axis. In the left-handed game it
+// must fill -1 to 0 m on X, keep Y (up) and Z (front), and pass
+// p3dinspect's orientation check.
+func TestDecodeGeometryMirrorsBlenderFBXIntoGameAxes(t *testing.T) {
+	geometry, err := decodeGeometry(cubeGeometry(standardFBXNormal), identityTransform(), NormalConventionAuto)
+	require.NoError(t, err)
+	assert.Equal(t, NormalConventionStandard, geometry.normalConvention)
+
+	for _, v := range geometry.vertices {
+		assert.Contains(t, []float32{-1, 0}, v.X)
+		assert.Contains(t, []float32{0, 1}, v.Y)
+		assert.Contains(t, []float32{0, 1}, v.Z)
+	}
+	assert.Contains(t, geometry.vertices, model.Vector3{X: -1, Y: 0, Z: 0}, "FBX point (100, 0, 0)")
+
+	requireOrientationPasses(t, model.LOD{Resolution: 1, Vertices: geometry.vertices, Normals: geometry.normals, Faces: geometry.faces})
 }

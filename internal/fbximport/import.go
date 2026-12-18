@@ -41,9 +41,9 @@ type Mesh struct {
 
 // Import decodes a binary FBX file and merges every Geometry node it
 // contains into a single mesh, applying each geometry's parent Model
-// transform and converting FBX's centimeter units back to MLOD's meters.
-// normals picks how FBX normals convert to MLOD normals; see
-// NormalConvention.
+// transform, converting FBX's centimeter units back to MLOD's meters, and
+// converting the right-handed FBX into the left-handed game's axes. normals
+// picks how FBX normals and axes convert to MLOD; see NormalConvention.
 //
 // Multiple Geometry nodes in one file are supported because canonical
 // DayZ-style FBX exports split one LOD's mesh into per-connected-component
@@ -81,7 +81,7 @@ func Import(data []byte, normals NormalConvention) (*Mesh, error) {
 			}
 		}
 
-		geometry, err := decodeGeometry(g, normals)
+		geometry, err := decodeGeometry(g, xf, normals)
 		if err != nil {
 			return nil, fmt.Errorf("fbximport: geometry %q: %w", geometryLabel(g), err)
 		}
@@ -89,14 +89,9 @@ func Import(data []byte, normals NormalConvention) (*Mesh, error) {
 		mesh.NormalConventions = append(mesh.NormalConventions, geometry.normalConvention)
 
 		vertexOffset := uint32(len(mesh.Vertices))
-		for _, v := range geometry.vertices {
-			mesh.Vertices = append(mesh.Vertices, scaleVector3(xf.applyPoint(v), centimetersToMeters))
-		}
-
+		mesh.Vertices = append(mesh.Vertices, geometry.vertices...)
 		normalOffset := uint32(len(mesh.Normals))
-		for _, n := range geometry.normals {
-			mesh.Normals = append(mesh.Normals, xf.applyNormal(n))
-		}
+		mesh.Normals = append(mesh.Normals, geometry.normals...)
 
 		for _, f := range geometry.faces {
 			for i := range f.Indices {
@@ -163,8 +158,7 @@ func indexParents(connections *fbxbinary.Node) map[int64]int64 {
 	return out
 }
 
-// decodedGeometry is one Geometry node's mesh, before its parent Model
-// transform and the unit conversion are applied.
+// decodedGeometry is one Geometry node's mesh in MLOD's meters and axes.
 type decodedGeometry struct {
 	vertices           []model.Vector3
 	normals            []model.Vector3
@@ -173,9 +167,11 @@ type decodedGeometry struct {
 	normalConvention   NormalConvention // as resolved, never NormalConventionAuto
 }
 
-// decodeGeometry decodes one Geometry node's vertex positions (still in FBX
-// raw/centimeter units - callers apply unit conversion), per-polygon-vertex
-// normals, and triangle/quad faces with inline UVs. Layers may map
+// decodeGeometry decodes one Geometry node's vertex positions, per-polygon-
+// vertex normals, and triangle/quad faces with inline UVs, and converts them
+// to MLOD: xf (the parent Model transform) applies in FBX space, then
+// centimeters become meters and the axes, winding and normals convert under
+// convention (see NormalConvention.mirrorsX). Layers may map
 // ByPolygonVertex (internal/fbxexport's own writer), ByVertice (Blender 4.1+
 // for smooth meshes), ByPolygon or AllSame; "Direct" and "IndexToDirect"
 // reference modes are both supported. MLOD's FaceType is
@@ -186,7 +182,7 @@ type decodedGeometry struct {
 // way Blender draws it (quadFoldsOnEngineDiagonal). Normals are converted
 // to MLOD under convention, once the faces are built, since
 // NormalConventionAuto needs them to detect the convention.
-func decodeGeometry(g *fbxbinary.Node, convention NormalConvention) (decodedGeometry, error) {
+func decodeGeometry(g *fbxbinary.Node, xf transform, convention NormalConvention) (decodedGeometry, error) {
 	verticesNode := g.Child("Vertices")
 	if verticesNode == nil || len(verticesNode.Props) == 0 {
 		return decodedGeometry{}, fmt.Errorf("missing Vertices")
@@ -271,27 +267,13 @@ func decodeGeometry(g *fbxbinary.Node, convention NormalConvention) (decodedGeom
 			occurrence++
 		}
 
-		// FBX's polygons are CCW-front; MLOD wants CW-front. Fix the winding
-		// up to match, using the exact permutation docs/P3D Lod Faces.txt's
-		// "Polygon Vertex Order" table documents (1st,4th,3rd,2nd for a
-		// quad; 1st,3rd,2nd for a triangle) - NOT a full reversal. For a
-		// quad those differ: MLOD stores it unsplit and the engine fan-
-		// triangulates from vertex 0, so whichever vertex ends up in slot 0
-		// picks the diagonal. A full reversal moves a different vertex into
-		// slot 0 than the documented permutation does, silently choosing
-		// the wrong diagonal on any quad where the two aren't equivalent -
-		// invisible to a per-corner UV check since each corner's own UV
-		// value stays correct either way.
 		if n == 3 || (n == 4 && !quadFoldsOnEngineDiagonal(corners)) {
-			face := model.Face{Indices: indices, NormalIndices: normalIndices, UVs: uvs}
-			fixWinding(&face)
-			faces = append(faces, face)
+			faces = append(faces, model.Face{Indices: indices, NormalIndices: normalIndices, UVs: uvs})
 			continue
 		}
 
 		// Everything else is split into triangles. Each triangle shares this
-		// polygon's already-pooled normals/UVs rather than duplicating them,
-		// and gets the same winding fix-up.
+		// polygon's already-pooled normals/UVs rather than duplicating them.
 		//
 		// A quad that folds on the engine's 0-2 diagonal gets the 1-3 split
 		// Blender draws it with, in the corner order Blender's tessellation
@@ -310,21 +292,38 @@ func decodeGeometry(g *fbxbinary.Node, convention NormalConvention) (decodedGeom
 			}
 		}
 		for _, tri := range triangles {
-			face := model.Face{
+			faces = append(faces, model.Face{
 				Indices:       []uint32{indices[tri[0]], indices[tri[1]], indices[tri[2]]},
 				NormalIndices: []uint32{normalIndices[tri[0]], normalIndices[tri[1]], normalIndices[tri[2]]},
 				UVs:           []model.UV{uvs[tri[0]], uvs[tri[1]], uvs[tri[2]]},
-			}
-			fixWinding(&face)
-			faces = append(faces, face)
+			})
 		}
 	}
 
 	if convention == NormalConventionAuto {
 		convention = detectNormalConvention(vertices, faces, normals)
 	}
+
+	// FBX polygons are counter-clockwise from outside and MLOD's are
+	// clockwise. Mirroring X reverses that on its own, so corners keep
+	// their order. A DayZ-layout file is not mirrored, so its faces take
+	// docs/P3D Lod Faces.txt's "Polygon Vertex Order" permutation
+	// (1st,4th,3rd,2nd for a quad; 1st,3rd,2nd for a triangle). That
+	// permutation keeps corner 0, and so the diagonal the engine fans an
+	// MLOD quad from, where a full reversal would not.
+	for i := range vertices {
+		vertices[i] = scaleVector3(xf.applyPoint(vertices[i]), centimetersToMeters)
+		if convention.mirrorsX() {
+			vertices[i].X = -vertices[i].X
+		}
+	}
+	if !convention.mirrorsX() {
+		for i := range faces {
+			fixWinding(&faces[i])
+		}
+	}
 	for i, raw := range normals {
-		normals[i] = convention.toMLOD(raw)
+		normals[i] = convention.toMLOD(raw, xf)
 	}
 
 	return decodedGeometry{

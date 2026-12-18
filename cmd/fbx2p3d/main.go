@@ -31,7 +31,7 @@ func main() {
 	scale := flag.Float64("scale", 1.0, "uniform correction factor applied to every imported LOD's vertex positions, to fix a real-world unit mismatch from the source FBX")
 	output := flag.String("o", "", "output P3D path (default: derived from the lowest-resolution --lod file)")
 	var normals fbximport.NormalConvention
-	flag.Var(&normals, "normals", "how FBX normals convert: auto (detect per mesh), dayz (DayZ tools, Z mirrored), or standard (Blender and most other tools)")
+	flag.Var(&normals, "normals", "how FBX normals and axes convert: auto (detect per mesh), dayz (DayZ tools and odol-convert v0.1.5 and earlier: game axes, normal Z mirrored), or standard (right-handed FBX from Blender, most other tools and newer odol-convert: X mirrored into the game)")
 	var yes bool
 	flag.BoolVar(&yes, "y", false, "skip the size-preview confirmation prompt (also auto-skipped when stdin is not a terminal)")
 	flag.BoolVar(&yes, "yes", false, "long form of -y")
