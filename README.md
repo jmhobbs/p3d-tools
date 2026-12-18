@@ -65,9 +65,16 @@ $ ls -lart
 -rw-r--r--@   1 jmhobbs  staff  1461634 Jul 15 12:22 m4a1.fbx
 ```
 
+FBX output is a right-handed FBX with Y up, so the model looks the same in Blender as it does in game.  DayZ's coordinates are left-handed, so the exporter mirrors X on the way out (and `fbx2p3d` mirrors it back).
+
+> [!NOTE]
+> FBXs made by v0.1.5 and earlier are mirror images of the in-game model, and of FBXs made by newer versions.  Text on textures reads backwards on them.  Re-export from the P3D to get the new orientation.
+
 #### fbx2p3d
 
 The  `fbx2p3d` command builds an MLOD P3D from binary FBX files, one file per resolution LOD. Pass each one as `--lod <resolution>=<path.fbx>`, and repeat the flag to add more LODs. Every resolution LOD gets a `camoground` named selection, and the tool generates Geometry, View Geometry, Fire Geometry and Memory LODs to fit the model.
+
+FBX files are read as right-handed with Y up, the way Blender writes them, and X is mirrored into DayZ's left-handed coordinates, so a model comes into the game the way it looks in Blender.  An FBX in DayZ tools' layout (game coordinates copied straight into the file, as `odol-convert` v0.1.5 and earlier wrote) is detected by its normals and not mirrored, so those still build as before.  `--normals dayz` or `--normals standard` overrides the detection.  An old `odol-convert` FBX that was opened and re-saved in Blender reads as standard and builds mirrored: re-export it from the P3D with a newer `odol-convert` first.
 
 Before it builds the P3D, it prints the model's size next to a reference human height and asks you to confirm it. If the model is the wrong size because of a unit mismatch in the FBX, run it again with `--scale`. Pass `-y` to skip the prompt.
 

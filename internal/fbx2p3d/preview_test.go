@@ -10,7 +10,7 @@ import (
 	"github.com/jmhobbs/odol/p3d/model"
 )
 
-func TestTriangulateForWebGLReversesWindingAndFansQuads(t *testing.T) {
+func TestTriangulateForWebGLMirrorsXAndFansQuads(t *testing.T) {
 	lod := model.LOD{
 		Vertices: []model.Vector3{
 			{X: 0, Y: 0, Z: 0},
@@ -25,11 +25,11 @@ func TestTriangulateForWebGLReversesWindingAndFansQuads(t *testing.T) {
 	}
 
 	got := TriangulateForWebGL(lod)
-	assert.Equal(t, []float32{0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0}, got.Positions)
+	assert.Equal(t, []float32{0, 0, 0, -1, 0, 0, -1, 1, 0, 0, 1, 0}, got.Positions)
 	assert.Equal(t, []uint32{
-		0, 2, 1, // triangle, clockwise reversed
-		0, 2, 1, // quad, first fan triangle from vertex 0
-		0, 3, 2, // quad, second fan triangle from vertex 0
+		0, 1, 2, // triangle, order kept: the X mirror makes it counter-clockwise
+		0, 1, 2, // quad, first fan triangle from vertex 0
+		0, 2, 3, // quad, second fan triangle from vertex 0
 	}, got.Triangles)
 }
 

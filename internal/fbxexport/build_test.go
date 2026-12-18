@@ -1,6 +1,7 @@
 package fbxexport
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,16 +41,13 @@ func TestBuildScenePolyIndex(t *testing.T) {
 	s, err := buildScene(m)
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1, "all three faces share vertices, so they form a single connected component")
-	// Face vertices are reordered per docs/P3D Lod Faces.txt's documented
-	// permutation (ODOL/MLOD winding is CW from outside; FBX expects CCW) -
-	// see windingFixedSourceIndex in build.go: slot 0 keeps the source's
-	// first descriptor, every other slot reads back-to-front. Vertex
-	// indices are also remapped to each part's own local, 0-based space in
-	// order of first appearance:
-	//   triangle [0,1,2] -> read order orig 0,2,1 -> first-seen locals 0,1,2 -> emitted 0, 1, -(2+1)=-3
-	//   quad [0,1,2,3] -> read order orig 0,3,2,1 -> orig 0 already seen (local 0); orig 3 is new (local 3); orig 2 already seen (local 1); orig 1 already seen (local 2) -> emitted 0, 3, 1, -(2+1)=-3
-	//   edge [5,0] -> read order orig 5,0 -> orig 5 is new (local 4); orig 0 already seen (local 0) -> emitted 4, -(0+1)=-1
-	assert.Equal(t, []int32{0, 1, -3, 0, 3, 1, -3, 4, -1}, s.parts[0].geometry.polyIndex)
+	// Corners keep their MLOD order (the X mirror alone turns clockwise
+	// into counter-clockwise), and vertex indices are remapped to each
+	// part's own 0-based space in order of first appearance:
+	//   triangle [0,1,2] -> locals 0,1,2 -> emitted 0, 1, -(2+1)=-3
+	//   quad [0,1,2,3] -> orig 3 is new (local 3) -> emitted 0, 1, 2, -(3+1)=-4
+	//   edge [5,0] -> orig 5 is new (local 4) -> emitted 4, -(0+1)=-1
+	assert.Equal(t, []int32{0, 1, -3, 0, 1, 2, -4, 4, -1}, s.parts[0].geometry.polyIndex)
 }
 
 func TestBuildSceneNormalsViaIndices(t *testing.T) {
@@ -71,24 +69,19 @@ func TestBuildSceneNormalsViaIndices(t *testing.T) {
 	s, err := buildScene(m)
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1)
-	// Face slots are reordered per windingFixedSourceIndex (see
-	// TestBuildScenePolyIndex), so NormalIndices [2,0,1] is read in the
-	// order index 0, then 2, then 1: normals[2], normals[1], normals[0].
-	// Z is negated (see TestBuildSceneNormalZIsNegated).
-	want := []float64{0, 0, -1, 0, 1, 0, 1, 0, 0}
+	// Corners keep their order, so NormalIndices [2,0,1] reads normals[2],
+	// normals[0], normals[1], each with Y and Z negated (see
+	// TestBuildSceneNormalsMirrorXAndTurnOutward).
+	want := []float64{0, 0, -1, 1, 0, 0, 0, -1, 0}
 	assert.Equal(t, want, s.parts[0].geometry.normals)
 }
 
-// TestBuildSceneNormalZIsNegated documents a real, confirmed-by-comparison-
-// against-canonical-DayZ-FBX-output convention mismatch: ODOL/MLOD normal
-// data's Z component is inverted relative to what FBX expects, while X, Y,
-// and all vertex positions are not. Confirmed by nearest-neighbor-matching
-// our exported normals against samples/fbx/*.fbx (real DayZ FBX SDK output)
-// for both the ODOLv6 drum and MLOD soda-can samples: X/Y consistently
-// agreed, Z was consistently inverted, in every sampled point on both
-// models. Without this, lit/shaded 3D viewers (e.g. ArmorPaint) render the
-// mesh as flat black, since diffuse lighting depends on normal direction.
-func TestBuildSceneNormalZIsNegated(t *testing.T) {
+// TestBuildSceneNormalsMirrorXAndTurnOutward pins the per-component normal
+// conversion. MLOD normals point into the mesh; FBX normals point out of
+// it. Mirroring X (as positions are) and then negating gives X unchanged,
+// Y and Z negated. v0.1.5 and earlier wrote only Z negated, which
+// matched DayZ FBX SDK output for unmirrored positions.
+func TestBuildSceneNormalsMirrorXAndTurnOutward(t *testing.T) {
 	m := &model.Model{
 		LODs: []model.LOD{{
 			Resolution: 1.0,
@@ -105,7 +98,7 @@ func TestBuildSceneNormalZIsNegated(t *testing.T) {
 	normals := s.parts[0].geometry.normals
 	for i := 0; i < 3; i++ {
 		assert.Equal(t, float64(float32(0.6)), normals[i*3], "X unchanged")
-		assert.Equal(t, float64(float32(0.2)), normals[i*3+1], "Y unchanged")
+		assert.Equal(t, -float64(float32(0.2)), normals[i*3+1], "Y negated")
 		assert.Equal(t, -float64(float32(0.8)), normals[i*3+2], "Z negated")
 	}
 }
@@ -135,11 +128,10 @@ func TestBuildSceneStripsProxySelectionsAndTheirGeometry(t *testing.T) {
 	require.Len(t, s.selections, 1)
 	assert.Equal(t, "cargo", s.selections[0].name)
 	require.Len(t, s.parts, 1, "the proxy face's own vertices are stripped along with it")
-	// The one surviving face is [0,1,2]; windingFixedSourceIndex visits
-	// orig 0,2,1, assigning first-seen locals 0,1,2 respectively - so the
-	// emitted vertex array is [vertex0, vertex2, vertex1]. Values are x100
-	// (meters to centimeters - see metersToCentimeters in build.go).
-	assert.Equal(t, []float64{0, 0, 0, 200, 0, 0, 100, 0, 0}, s.parts[0].geometry.vertices)
+	// The one surviving face is [0,1,2], emitted in order. Values are x100
+	// (meters to centimeters - see metersToCentimeters in build.go) with X
+	// mirrored.
+	assert.Equal(t, []float64{0, 0, 0, -100, 0, 0, -200, 0, 0}, s.parts[0].geometry.vertices)
 	assert.Len(t, s.parts[0].geometry.polyIndex, 3)
 }
 
@@ -158,7 +150,7 @@ func TestBuildSceneNormalIndexOutOfRange(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1)
 	// index 99 is out of range -> zero vector
-	assert.Equal(t, []float64{1, 0, 0, 1, 0, 0, 0, 0, 0}, s.parts[0].geometry.normals)
+	assert.Equal(t, []float64{1, 0, 0, 0, 0, 0, 1, 0, 0}, s.parts[0].geometry.normals)
 }
 
 func TestBuildSceneNormalsMissingIndices(t *testing.T) {
@@ -200,14 +192,12 @@ func TestBuildSceneUVs(t *testing.T) {
 	s, err := buildScene(m)
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1)
-	// Face slots are reordered per windingFixedSourceIndex (see
-	// TestBuildScenePolyIndex): index 0, then 2, then 1. V is written as
-	// 1 - V because P3D puts V = 0 at the top of the texture and FBX puts it
-	// at the bottom.
+	// Corners keep their order. V is written as 1 - V because P3D puts
+	// V = 0 at the top of the texture and FBX puts it at the bottom.
 	want := []float64{
 		float64(float32(0.1)), 1 - float64(float32(0.2)),
-		float64(float32(0.5)), 1 - float64(float32(0.6)),
 		float64(float32(0.3)), 1 - float64(float32(0.4)),
+		float64(float32(0.5)), 1 - float64(float32(0.6)),
 	}
 	assert.Equal(t, want, s.parts[0].geometry.uvSets[0])
 }
@@ -260,16 +250,14 @@ func TestBuildSceneAdditionalUVSetIndexedByFaceIndices(t *testing.T) {
 	s, err := buildScene(m)
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1)
-	// Face slots are reordered per windingFixedSourceIndex (see
-	// TestBuildScenePolyIndex): reading face.Indices = [2,0,1] in order
-	// index 0, then 2, then 1 gives 2, 1, 0 →
-	// uvSets[1][2], uvSets[1][1], uvSets[1][0]
-	// (this additional UV set is looked up by original vertex index, not
-	// the part's remapped local index - see the setIdx loop in buildPart)
+	// face.Indices = [2,0,1] in order gives uvSets[1][2], uvSets[1][0],
+	// uvSets[1][1] (this additional UV set is looked up by original vertex
+	// index, not the part's remapped local index - see the setIdx loop in
+	// buildPart)
 	want := []float64{
 		float64(float32(0.5)), 1 - float64(float32(0.6)),
-		float64(float32(0.3)), 1 - float64(float32(0.4)),
 		float64(float32(0.1)), 1 - float64(float32(0.2)),
+		float64(float32(0.3)), 1 - float64(float32(0.4)),
 	}
 	assert.Equal(t, want, s.parts[0].geometry.uvSets[1])
 }
@@ -284,14 +272,13 @@ func TestBuildSceneAdditionalUVIndexOutOfRangeFallsToZero(t *testing.T) {
 	s, err := buildScene(m)
 	require.NoError(t, err)
 	require.Len(t, s.parts, 1)
-	// Face slots are reordered per windingFixedSourceIndex, so slot 1 reads
-	// vertex 2 (uvSet index 2, out of range -> {0,0}); slots 0 and 2 read
-	// vertices 0 and 1, both in range. The fallback is P3D (0, 0), which is
-	// FBX (0, 1).
+	// Slot 2 reads vertex 2 (uvSet index 2, out of range -> {0,0}); slots
+	// 0 and 1 read vertices 0 and 1, both in range. The fallback is P3D
+	// (0, 0), which is FBX (0, 1).
 	want := []float64{
 		float64(float32(0.1)), 1 - float64(float32(0.2)),
-		0, 1,
 		float64(float32(0.3)), 1 - float64(float32(0.4)),
+		0, 1,
 	}
 	assert.Equal(t, want, s.parts[0].geometry.uvSets[1])
 }
@@ -336,13 +323,12 @@ func TestBuildSceneVertexUpcastAndScale(t *testing.T) {
 	require.Len(t, s.parts, 1)
 	verts := s.parts[0].geometry.vertices
 	require.Len(t, verts, 9)
-	// The single face [0,1,2] reads slot 0 from source index 0 (see
-	// windingFixedSourceIndex), so vertex 0 (the interesting one) is
-	// emitted first, as the first local vertex. ODOL/MLOD vertex positions
-	// are meters; exported FBX vertices are centimeters (see
+	// Vertex 0 (the interesting one) is emitted first. ODOL/MLOD vertex
+	// positions are meters; exported FBX vertices are centimeters (see
 	// metersToCentimeters in build.go), so each component is upcast to
-	// float64 and then scaled by 100.
-	assert.Equal(t, float64(float32(1.5))*100, verts[0])
+	// float64 and then scaled by 100, and X is mirrored into FBX's
+	// right-handed axes.
+	assert.Equal(t, -float64(float32(1.5))*100, verts[0])
 	assert.Equal(t, float64(float32(-2.5))*100, verts[1])
 	assert.Equal(t, float64(float32(0.125))*100, verts[2])
 }
@@ -487,4 +473,143 @@ func TestBuildScenePartsShareMaterialAcrossParts(t *testing.T) {
 	require.Len(t, s.parts[0].localMaterials, 1)
 	require.Len(t, s.parts[1].localMaterials, 1)
 	assert.Equal(t, s.parts[0].localMaterials[0], s.parts[1].localMaterials[0])
+}
+
+// slantedPrismLOD is a closed triangular prism with no mirror symmetry,
+// in MLOD's convention as vanilla models measure it (see
+// internal/inspect/orientation.go): each face's right-hand normal points
+// into the mesh, and so do its stored normals. Faces are oriented here
+// against the prism's own centroid, not hand-wound, so the fixture does not
+// depend on the code under test.
+func slantedPrismLOD() model.LOD {
+	vertices := []model.Vector3{
+		{X: 0, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0},
+		{X: 0.5, Y: 0, Z: 3}, {X: 2.5, Y: 0, Z: 3}, {X: 0.5, Y: 1, Z: 3},
+	}
+	polygons := [][]uint32{{0, 1, 2}, {3, 4, 5}, {0, 1, 4, 3}, {1, 2, 5, 4}, {2, 0, 3, 5}}
+
+	var centroid model.Vector3
+	for _, v := range vertices {
+		centroid = addVector3(centroid, scaleVec(v, 1/float32(len(vertices))))
+	}
+
+	lod := model.LOD{Resolution: 1, Vertices: vertices}
+	for _, polygon := range polygons {
+		corners := make([]model.Vector3, len(polygon))
+		for i, point := range polygon {
+			corners[i] = vertices[point]
+		}
+		if dotVector3(newellNormalForTest(corners), subVector3(centroid, faceCenter(corners))) < 0 {
+			for i, j := 1, len(polygon)-1; i < j; i, j = i+1, j-1 {
+				polygon[i], polygon[j] = polygon[j], polygon[i]
+				corners[i], corners[j] = corners[j], corners[i]
+			}
+		}
+		inward := unitVector3(newellNormalForTest(corners))
+		face := model.Face{Indices: polygon}
+		for _, point := range polygon {
+			lod.Normals = append(lod.Normals, inward)
+			face.NormalIndices = append(face.NormalIndices, uint32(len(lod.Normals)-1))
+			face.UVs = append(face.UVs, model.UV{U: vertices[point].X / 4, V: vertices[point].Z / 4})
+		}
+		lod.Faces = append(lod.Faces, face)
+	}
+	return lod
+}
+
+// TestBuildSceneMirrorsXIntoRightHandedFBX checks that the left-handed
+// game model comes out as the same, unmirrored object in the right-handed
+// FBX: X is negated while Y (up) and Z (front) are kept, every polygon is
+// counter-clockwise from outside, and its normals point outward, as Blender
+// reads a plain FBX.
+func TestBuildSceneMirrorsXIntoRightHandedFBX(t *testing.T) {
+	lod := slantedPrismLOD()
+	s, err := buildScene(&model.Model{LODs: []model.LOD{lod}})
+	require.NoError(t, err)
+	require.Len(t, s.parts, 1)
+	geometry := s.parts[0].geometry
+
+	point := func(i int32) model.Vector3 {
+		return model.Vector3{X: float32(geometry.vertices[i*3]), Y: float32(geometry.vertices[i*3+1]), Z: float32(geometry.vertices[i*3+2])}
+	}
+	var got []model.Vector3
+	for i := int32(0); i < int32(len(geometry.vertices)/3); i++ {
+		got = append(got, point(i))
+	}
+	assert.Contains(t, got, model.Vector3{X: -250, Y: 0, Z: 300}, "the game's +X corner (2.5, 0, 3) is on FBX -X")
+	assert.NotContains(t, got, model.Vector3{X: 250, Y: 0, Z: 300})
+
+	var centroid model.Vector3
+	for _, v := range got {
+		centroid = addVector3(centroid, scaleVec(v, 1/float32(len(got))))
+	}
+	occurrence := 0
+	for _, polygon := range decodePolygonsForTest(geometry.polyIndex) {
+		corners := make([]model.Vector3, len(polygon))
+		for i, p := range polygon {
+			corners[i] = point(p)
+		}
+		outward := subVector3(faceCenter(corners), centroid)
+		assert.Positivef(t, dotVector3(newellNormalForTest(corners), outward), "polygon %v is not counter-clockwise from outside", polygon)
+		for range polygon {
+			n := model.Vector3{X: float32(geometry.normals[occurrence*3]), Y: float32(geometry.normals[occurrence*3+1]), Z: float32(geometry.normals[occurrence*3+2])}
+			assert.Positivef(t, dotVector3(n, outward), "normal %v on polygon %v points inward", n, polygon)
+			occurrence++
+		}
+	}
+	assert.Equal(t, len(geometry.normals)/3, occurrence)
+}
+
+func decodePolygonsForTest(polyIndex []int32) [][]int32 {
+	var polygons [][]int32
+	var current []int32
+	for _, v := range polyIndex {
+		if v < 0 {
+			polygons = append(polygons, append(current, ^v))
+			current = nil
+			continue
+		}
+		current = append(current, v)
+	}
+	return polygons
+}
+
+func newellNormalForTest(corners []model.Vector3) model.Vector3 {
+	var n model.Vector3
+	for i, c := range corners {
+		next := corners[(i+1)%len(corners)]
+		n.X += (c.Y - next.Y) * (c.Z + next.Z)
+		n.Y += (c.Z - next.Z) * (c.X + next.X)
+		n.Z += (c.X - next.X) * (c.Y + next.Y)
+	}
+	return n
+}
+
+func faceCenter(corners []model.Vector3) model.Vector3 {
+	var c model.Vector3
+	for _, v := range corners {
+		c = addVector3(c, scaleVec(v, 1/float32(len(corners))))
+	}
+	return c
+}
+
+func addVector3(a, b model.Vector3) model.Vector3 {
+	return model.Vector3{X: a.X + b.X, Y: a.Y + b.Y, Z: a.Z + b.Z}
+}
+
+func subVector3(a, b model.Vector3) model.Vector3 {
+	return model.Vector3{X: a.X - b.X, Y: a.Y - b.Y, Z: a.Z - b.Z}
+}
+
+func scaleVec(v model.Vector3, s float32) model.Vector3 {
+	return model.Vector3{X: v.X * s, Y: v.Y * s, Z: v.Z * s}
+}
+
+func dotVector3(a, b model.Vector3) float32 {
+	return a.X*b.X + a.Y*b.Y + a.Z*b.Z
+}
+
+func unitVector3(v model.Vector3) model.Vector3 {
+	length := float32(math.Sqrt(float64(dotVector3(v, v))))
+	return scaleVec(v, 1/length)
 }

@@ -1,7 +1,8 @@
 // WebGL preview of every LOD odolFBXToP3D builds (see fbxToP3D in
 // cmd/wasm/main.go and internal/fbx2p3d/preview.go). Each LOD arrives as
-// flat positions/triangles typed arrays in P3D axes and meters, already
-// rewound to WebGL's counter-clockwise front faces, so this module only
+// flat positions/triangles typed arrays in meters, X already mirrored into
+// WebGL's right-handed axes (so the model matches the source FBX) and
+// counter-clockwise front faces, so this module only
 // wraps them in three.js objects. The only FBX parsed here is the
 // reference player rig (see setRig).
 //
